@@ -1,6 +1,6 @@
 # BacktoSchool (2026-09-13)
 
-This folder holds the processed data of the BacktoSchool event. It is one of the three demo events of ApexDesk.
+This folder holds the processed data of the BacktoSchool event. It is one of the three demo events of Apex Hunter.
 
 ## Contents
 
@@ -10,7 +10,7 @@ This folder holds the processed data of the BacktoSchool event. It is one of the
 - Times: the best run is Run 2 (50.677 s). The theoretical optimal lap is 49.797 s. These are telemetry times.
 - Cameras: the event shows how the app uses the pillar cameras when the repeater cameras are missing. The rear lens calibration is in `configs/rear-lens.json`.
 
-## Open in ApexDesk
+## Open in Apex Hunter
 
 The folder `processed/raceapp/` holds the telemetry, the cone map, the cone clearances, the optimal lap, the coaching hints and the Session Health data. You can open the event without the original video.
 

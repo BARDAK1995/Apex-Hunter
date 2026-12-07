@@ -82,7 +82,7 @@ def main() -> int:
 
     events = discover_events(workspace)
     stages = check_available_stages()
-    print(f"\n  APEXDESK · Tesla Autocross Telemetry & Coaching App v{__version__}")
+    print(f"\n  APEX HUNTER · Tesla Autocross Telemetry & Coaching App v{__version__}")
     print(f"  URL:       {url}")
     print(f"  Workspace: {workspace}")
     print(f"  Events:    {len(events)} discovered ({', '.join(e['name'] for e in events) or 'none yet'})")
@@ -101,7 +101,7 @@ def main() -> int:
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
-        print("\nShutting down ApexDesk server…")
+        print("\nShutting down Apex Hunter server…")
     finally:
         srv.server_close()
     return 0

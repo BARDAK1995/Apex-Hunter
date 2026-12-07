@@ -1,5 +1,5 @@
 /**
- * ApexDesk Main Bootstrap: Command Bar, KPI Strip, Job Progress Banner,
+ * Apex Hunter Main Bootstrap: Command Bar, KPI Strip, Job Progress Banner,
  * Keyboard Shortcuts, Portable Offline Export & Module Wiring.
  */
 import {
@@ -267,7 +267,7 @@ function updateEmptyVsWorkspace() {
       if (desc) desc.textContent = `Found ${ev.raw_clip_count} TeslaCam clip(s) in raw/. Click Process Event to auto-extract SEI telemetry, fix GPS jumps, detect runs, map cones & generate race coaching.`;
       if (procBtn) procBtn.hidden = false;
     } else {
-      if (title) title.textContent = ev ? `${ev.name} · Drop Heat 1 Clips` : "Welcome to ApexDesk";
+      if (title) title.textContent = ev ? `${ev.name} · Drop Heat 1 Clips` : "Welcome to Apex Hunter";
       if (desc) desc.textContent = "Drop decrypted TeslaCam MP4s or ZIPs below to automatically analyze runs, cone clearance, braking points, G-G traction & multi-camera replays.";
       if (procBtn) procBtn.hidden = true;
     }
@@ -438,7 +438,7 @@ async function boot() {
   try {
     await loadEvents();
   } catch (err) {
-    showToast(`Failed to connect to ApexDesk API: ${err.message}`, "err", 6000);
+    showToast(`Failed to connect to Apex Hunter API: ${err.message}`, "err", 6000);
   }
 }
 

@@ -1,6 +1,6 @@
 # CrazyTaxiway (2026-11-21)
 
-This folder holds the processed data of the CrazyTaxiway event. It is one of the three demo events of ApexDesk.
+This folder holds the processed data of the CrazyTaxiway event. It is one of the three demo events of Apex Hunter.
 
 ## Contents
 
@@ -10,7 +10,7 @@ This folder holds the processed data of the CrazyTaxiway event. It is one of the
 - Times: the best run is Run 8 (50.117 s). The theoretical optimal lap is 48.572 s. These are telemetry times.
 - Session Health: tire grip, front bite and power for both heats.
 
-## Open in ApexDesk
+## Open in Apex Hunter
 
 The folder `processed/raceapp/` holds the telemetry, the cone map, the cone clearances, the optimal lap, the coaching hints and the Session Health data. You can open the event without the original video.
 

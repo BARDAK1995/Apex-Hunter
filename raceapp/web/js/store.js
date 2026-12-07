@@ -1,5 +1,5 @@
 /**
- * ApexDesk Central Reactive Store, API Client, Normalization & Sync Bus
+ * Apex Hunter Central Reactive Store, API Client, Normalization & Sync Bus
  * 60fps cursorDist coordination across Map, Telemetry, G-G, Video, and Segments.
  */
 

@@ -1,4 +1,4 @@
-"""Comprehensive ground-truth verification & benchmark suite for ApexDesk (`raceapp`).
+"""Comprehensive ground-truth verification & benchmark suite for Apex Hunter (`raceapp`).
 
 Stages:
   telemetry - Pure-Python SEI parity vs ffprobe, synthetic Tesla TTV encrypted detection,
@@ -2261,7 +2261,7 @@ def run_slam_stage_checks(suite: SuiteRunner) -> None:
 # ---------------------------------------------------------------------------
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify ApexDesk (`raceapp`) end-to-end against ground-truth benchmarks.")
+    parser = argparse.ArgumentParser(description="Verify Apex Hunter (`raceapp`) end-to-end against ground-truth benchmarks.")
     parser.add_argument(
         "--stage",
         choices=("telemetry", "vision", "slam", "analytics", "server", "browser", "video", "all"),

@@ -72,7 +72,7 @@ function formatStageTimingsLine(timings) {
 /** Stream dropped/selected files to POST /api/events/{id}/upload one by one with live UI rows. */
 export async function uploadFileList(fileList) {
   if (state.offline) {
-    showToast("Uploads require the local ApexDesk Python server.", "warn");
+    showToast("Uploads require the local Apex Hunter Python server.", "warn");
     return;
   }
   if (!state.eventId) {
@@ -157,7 +157,7 @@ export async function uploadFileList(fileList) {
 
 export async function runProcessJob(mode = "full") {
   if (state.offline) {
-    showToast("Processing requires the local ApexDesk Python server.", "warn");
+    showToast("Processing requires the local Apex Hunter Python server.", "warn");
     return;
   }
   if (!state.eventId) return;

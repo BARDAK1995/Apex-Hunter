@@ -1,6 +1,6 @@
 # Race-day workflow
 
-This page describes how to use ApexDesk at an autocross event, from the first heat to the video export. ApexDesk is the app in `raceapp/`, started with `launch_app.py`. It runs on Windows and macOS.
+This page describes how to use Apex Hunter at an autocross event, from the first heat to the video export. Apex Hunter is the app in `raceapp/`, started with `launch_app.py`. It runs on Windows and macOS.
 
 ## 1. Start the app
 
@@ -12,7 +12,7 @@ chmod +x start_mac.sh
 ./start_mac.sh
 ```
 
-`start_mac.sh` creates `.venv` if needed and installs `requirements.txt` when the packages are missing. It then opens ApexDesk in your browser with the CrazyTaxiway event. To open another event, choose it in the event list at the top of the page, or pass it on the command line, for example `./start_mac.sh --event "BacktoSchool"`.
+`start_mac.sh` creates `.venv` if needed and installs `requirements.txt` when the packages are missing. It then opens Apex Hunter in your browser with the CrazyTaxiway event. To open another event, choose it in the event list at the top of the page, or pass it on the command line, for example `./start_mac.sh --event "BacktoSchool"`.
 
 ### Windows
 

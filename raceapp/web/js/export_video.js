@@ -153,7 +153,7 @@ function showPreview(url, downloadUrl, filename, metaText = "") {
 async function refreshExportsList() {
   const listEl = document.getElementById("vidExpHistory");
   if (!listEl || !state.eventId || state.offline) {
-    if (listEl) listEl.textContent = state.offline ? "Video export requires the local ApexDesk server." : "—";
+    if (listEl) listEl.textContent = state.offline ? "Video export requires the local Apex Hunter server." : "—";
     return;
   }
   try {
@@ -190,7 +190,7 @@ async function refreshExportsList() {
 
 async function startRender() {
   if (state.offline) {
-    showToast("MP4 export requires the local ApexDesk Python server.", "warn");
+    showToast("MP4 export requires the local Apex Hunter Python server.", "warn");
     return;
   }
   if (!state.eventId) return;
@@ -319,7 +319,7 @@ async function startRender() {
 export function openVideoExportModal() {
   if (!modalEl) return;
   if (state.offline) {
-    showToast("MP4 rendering requires the local ApexDesk server.", "warn");
+    showToast("MP4 rendering requires the local Apex Hunter server.", "warn");
     return;
   }
   if (!state.bundle || !(state.bundle.runs || []).length) {

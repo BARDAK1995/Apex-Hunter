@@ -20,12 +20,12 @@ if [ -z "$PY" ]; then
 fi
 
 if [ ! -x ".venv/bin/python" ]; then
-  echo "[ApexDesk] Creating virtual environment (.venv) with $PY..."
+  echo "[Apex Hunter] Creating virtual environment (.venv) with $PY..."
   "$PY" -m venv .venv
 fi
 
 if ! .venv/bin/python -c "import numpy, scipy, cv2, PIL, imageio_ffmpeg" >/dev/null 2>&1; then
-  echo "[ApexDesk] Installing cross-platform dependencies from requirements.txt..."
+  echo "[Apex Hunter] Installing cross-platform dependencies from requirements.txt..."
   .venv/bin/python -m pip install --upgrade pip
   .venv/bin/python -m pip install -r requirements.txt
 fi

@@ -1,10 +1,10 @@
-# ApexDesk
+# Apex Hunter
 
-ApexDesk is a local Python app with a browser interface that analyses autocross runs from Tesla dashcam (TeslaCam) clips.
+Apex Hunter is a local Python app with a browser interface that analyses autocross runs from Tesla dashcam (TeslaCam) clips.
 
 For Mastering autocross courses, learning getting better faster
 
-![The ApexDesk main view at CrazyTaxiway, comparing Run 11 (50.512 s) with the best run, Run 8 (50.117 s): course map, front camera video with overlay, telemetry traces and a G-G diagram](docs/images/cockpit_overview.jpg)
+![The Apex Hunter main view at CrazyTaxiway, comparing Run 11 (50.512 s) with the best run, Run 8 (50.117 s): course map, front camera video with overlay, telemetry traces and a G-G diagram](docs/images/cockpit_overview.jpg)
 
 ## What it does
 
@@ -78,7 +78,7 @@ For the steps of a race day, see [WORKFLOW.md](WORKFLOW.md).
 
 ### Load your own clips
 
-The clips must be unencrypted MP4 files. ApexDesk checks each file for Tesla's encrypted format. It does not process encrypted clips. If an upload contains one, the app does not start automatic processing for that upload.
+The clips must be unencrypted MP4 files. Apex Hunter checks each file for Tesla's encrypted format. It does not process encrypted clips. If an upload contains one, the app does not start automatic processing for that upload.
 
 To load clips in the app:
 
@@ -115,7 +115,7 @@ The other checks are skipped.
 
 ## Limits
 
-- ApexDesk was built and tested with one car, a 2024 Tesla Model 3 Long Range with HW4 cameras. Other models have not been tested.
+- Apex Hunter was built and tested with one car, a 2024 Tesla Model 3 Long Range with HW4 cameras. Other models have not been tested.
 - The car dimensions and the camera models in the code are for that car. Cone positions and cone clearances depend on them. The rear lens calibration, also for that car, is used only for the rear view in exported video.
 - The power estimates use a fixed car mass of 1850 kg.
 - The cone detection looks for orange cones by colour.
@@ -124,7 +124,7 @@ The other checks are skipped.
 
 ## Not affiliated
 
-ApexDesk is not affiliated with or endorsed by Tesla, Inc. The SEI field schema follows [teslamotors/dashcam](https://github.com/teslamotors/dashcam).
+Apex Hunter is not affiliated with or endorsed by Tesla, Inc. The SEI field schema follows [teslamotors/dashcam](https://github.com/teslamotors/dashcam).
 
 ## License
 

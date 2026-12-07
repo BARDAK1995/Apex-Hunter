@@ -1,6 +1,6 @@
 # Salem TestnTune (2026-11-15)
 
-This folder holds the processed data of the Salem TestnTune event. It is one of the three demo events of ApexDesk.
+This folder holds the processed data of the Salem TestnTune event. It is one of the three demo events of Apex Hunter.
 
 ## Contents
 
@@ -9,7 +9,7 @@ This folder holds the processed data of the Salem TestnTune event. It is one of 
 - Cone-SLAM: the median cone scatter went from 0.97 m to 0.35 m.
 - Times: the best run is Run 10 (30.169 s). The theoretical optimal lap is 29.750 s. These are telemetry times.
 
-## Open in ApexDesk
+## Open in Apex Hunter
 
 The folder `processed/raceapp/` holds the telemetry, the cone map, the cone clearances, the optimal lap, the coaching hints and the Session Health data. You can open the event without the original video.
 

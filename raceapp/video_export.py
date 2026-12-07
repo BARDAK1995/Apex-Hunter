@@ -1,4 +1,4 @@
-"""Event-agnostic multi-camera MP4 video compositor & motorsport HUD exporter for ApexDesk.
+"""Event-agnostic multi-camera MP4 video compositor & motorsport HUD exporter for Apex Hunter.
 
 Supports 3 quality tiers and 4 universally playable H.264 (yuv420p, +faststart) layouts across Windows & macOS:
   Quality tiers:
@@ -148,7 +148,7 @@ _REG_FONT_CANDIDATES = (
     "segoeui.ttf",
 )
 
-# Color palette (motorsport broadcast aesthetic matching ApexDesk + approved 3-view look)
+# Color palette (motorsport broadcast aesthetic matching Apex Hunter + approved 3-view look)
 COL_CYAN = (98, 227, 237)
 COL_CYAN_BRIGHT = (56, 189, 248)
 COL_AMBER = (245, 158, 11)
@@ -410,7 +410,7 @@ def _gaussian_time_kernel_avg(
 
 
 class _RunTrack:
-    """Fast interpolated telemetry and distance lookup for one processed ApexDesk run."""
+    """Fast interpolated telemetry and distance lookup for one processed Apex Hunter run."""
 
     def __init__(self, doc: dict[str, Any], *, prefiltered_g_window_s: float = 0.0) -> None:
         self.doc = doc
@@ -1988,7 +1988,7 @@ def render_run_video(
     output_path: Path | str | None = None,
     progress_cb: Callable[[str, float, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Composite and encode a universally playable H.264 MP4 race video for any ApexDesk event.
+    """Composite and encode a universally playable H.264 MP4 race video for any Apex Hunter event.
 
     Args:
         quality: "master" (default, 2.9K native HW4 2896x1628 @ 36fps CRF 15),
