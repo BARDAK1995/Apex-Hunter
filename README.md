@@ -54,8 +54,8 @@ You need Python 3.10 or newer. FFmpeg is installed with the Python packages, thr
 macOS:
 
 ```bash
-git clone https://github.com/BARDAK1995/apexdesk.git
-cd apexdesk
+git clone https://github.com/BARDAK1995/autoX-coach.git
+cd autoX-coach
 chmod +x start_mac.sh
 ./start_mac.sh
 ```
@@ -65,8 +65,8 @@ chmod +x start_mac.sh
 Windows (PowerShell):
 
 ```powershell
-git clone https://github.com/BARDAK1995/apexdesk.git
-cd apexdesk
+git clone https://github.com/BARDAK1995/autoX-coach.git
+cd autoX-coach
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe launch_app.py
