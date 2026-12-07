@@ -1,0 +1,186 @@
+{
+  "runs": [
+    {
+      "run_id": "run_01",
+      "label": "Run 1 (partial)",
+      "run_number": 1,
+      "activity_type": "partial",
+      "status": "partial_finish",
+      "start_wall_iso": "2026-09-13T15:02:38",
+      "clock_str": "15:02:38",
+      "elapsed_s": null,
+      "nose_corrected_s": null,
+      "covered_s_range": [
+        0.147,
+        823.138
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-09-13_15-02-30",
+          "relpath": "raw/run2/2026-09-13_15-02-30-front.mp4",
+          "start_run_t": -0.003893,
+          "end_run_t": 50.800807,
+          "clip_pts_start": 8.9961,
+          "clip_pts_end": 59.8008,
+          "files": {
+            "front": "raw/run2/2026-09-13_15-02-30-front.mp4",
+            "left_pillar": "raw/run2/2026-09-13_15-02-30-left_pillar.mp4",
+            "right_pillar": "raw/run2/2026-09-13_15-02-30-right_pillar.mp4",
+            "back": "raw/run2/2026-09-13_15-02-30-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0307,
+            "right_pillar": 0.023,
+            "back": 0.4471
+          }
+        }
+      ],
+      "join_gaps": [],
+      "se2_align": {
+        "dx": -1.2611,
+        "dy": -0.2088,
+        "dtheta_deg": -0.11
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 11,
+        "max_raw_jump_m": 2.903,
+        "cross_track_med_m": 0.3692,
+        "roll_alpha": 0.9124,
+        "ax_bias": 0.1325,
+        "ay_bias": 0.0425,
+        "imu_delay_frames": 1,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 0.3848,
+        "pose_shift_max_m": 0.6323,
+        "yaw_corr_max_deg": 1.247,
+        "max_kinematic_step_err_m": 0.0102,
+        "observations_used": 421
+      }
+    },
+    {
+      "run_id": "run_02",
+      "label": "Run 2",
+      "run_number": 2,
+      "activity_type": "race",
+      "status": "complete",
+      "start_wall_iso": "2026-09-13T15:42:39",
+      "clock_str": "15:42:39",
+      "elapsed_s": 50.6765,
+      "nose_corrected_s": 50.7967,
+      "covered_s_range": [
+        0.0,
+        827.732
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-09-13_15-42-04",
+          "relpath": "raw/run1/part1/2026-09-13_15-42-04-front.mp4",
+          "start_run_t": -2.4e-05,
+          "end_run_t": 25.167476,
+          "clip_pts_start": 35.2456,
+          "clip_pts_end": 60.4131,
+          "files": {
+            "front": "raw/run1/part1/2026-09-13_15-42-04-front.mp4",
+            "left_repeater": "raw/run1/part1/2026-09-13_15-42-04-left_repeater.mp4",
+            "right_repeater": "raw/run1/part1/2026-09-13_15-42-04-right_repeater.mp4",
+            "back": "raw/run1/part1/2026-09-13_15-42-04-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_repeater": -0.4698,
+            "right_repeater": 0.0074,
+            "back": -0.0618
+          }
+        },
+        {
+          "clip_idx": 1,
+          "stamp": "2026-09-13_15-43-05",
+          "relpath": "raw/run1/part2/2026-09-13_15-43-05-front.mp4",
+          "start_run_t": 25.750801,
+          "end_run_t": 50.700501,
+          "clip_pts_start": 0.0,
+          "clip_pts_end": 24.9497,
+          "files": {
+            "front": "raw/run1/part2/2026-09-13_15-43-05-front.mp4",
+            "left_repeater": "raw/run1/part2/2026-09-13_15-43-05-left_repeater.mp4",
+            "right_repeater": "raw/run1/part2/2026-09-13_15-43-05-right_repeater.mp4",
+            "back": "raw/run1/part2/2026-09-13_15-43-05-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_repeater": 0.0188,
+            "right_repeater": 0.0004,
+            "back": -0.0562
+          }
+        }
+      ],
+      "join_gaps": [
+        {
+          "run_t": 25.4591,
+          "gap_s": 0.5833,
+          "seq_delta": 21
+        }
+      ],
+      "se2_align": {
+        "dx": 0.0,
+        "dy": 0.0,
+        "dtheta_deg": 0.0
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 15,
+        "max_raw_jump_m": 5.12,
+        "cross_track_med_m": 0.001,
+        "roll_alpha": 0.8979,
+        "ax_bias": 0.1325,
+        "ay_bias": 0.0487,
+        "imu_delay_frames": 2,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 0.3922,
+        "pose_shift_max_m": 0.782,
+        "yaw_corr_max_deg": 1.205,
+        "max_kinematic_step_err_m": 0.0119,
+        "observations_used": 371
+      }
+    }
+  ],
+  "cone_slam_qa": {
+    "status": "locked",
+    "runs_optimized": 2,
+    "cones_total": 80,
+    "cones_active": 75,
+    "observations_total": 803,
+    "iterations": 4,
+    "heldout_reproj_before_m": 1.2996,
+    "heldout_reproj_after_m": 0.9551,
+    "heldout_reproj_p90_before_m": 2.7746,
+    "heldout_reproj_p90_after_m": 2.7825,
+    "heldout_obs_count": 119,
+    "reproj_med_before_m": 0.6735,
+    "reproj_med_after_m": 0.5505,
+    "side_cam_lat_before_m": 0.5001,
+    "side_cam_lat_after_m": 0.4243,
+    "side_cam_obs_count": 171,
+    "cone_scatter_before_m": 0.5966,
+    "cone_scatter_after_m": 0.3124,
+    "cone_scatter_p90_before_m": 1.0645,
+    "cone_scatter_p90_after_m": 0.8836,
+    "multi_run_cones": 75,
+    "pose_shift_rms_m": 0.3885,
+    "pose_shift_max_m": 0.782,
+    "max_kinematic_step_err_m": 0.0119,
+    "cross_track_med_m": 0.1851,
+    "finish_gate_snapped": false,
+    "finish_gate_cones": null,
+    "elapsed_s": 0.248,
+    "vision_refresh": "ok"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "camera": "back",
+  "projection": "equidistant",
+  "image_size_px": [
+    840,
+    544
+  ],
+  "center_px": [
+    420.0,
+    272.0
+  ],
+  "focal_length_px": 266.285272,
+  "rectified_horizontal_fov_deg": 120,
+  "source": "Equidistant radial calibration for Model 3 HW4 uncropped rear camera",
+  "scope": "Effective centered radial model for the Salem TestnTune full rear image. Straight-edge checks measure distortion in the sampled road region."
+}

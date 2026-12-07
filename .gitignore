@@ -1,0 +1,32 @@
+# Original recordings and generated media/caches remain local for every race.
+# Lightweight analyzed ApexDesk JSON insights (no video streams or binary caches) are tracked.
+**/raw/
+**/excluded/
+**/processed/*
+!**/processed/raceapp/
+**/processed/raceapp/*
+!**/processed/raceapp/event_bundle.json
+!**/processed/raceapp/cone_map.json
+!**/processed/raceapp/course_reference.json
+!**/processed/raceapp/runs_manifest.json
+!**/processed/raceapp/runs/
+!**/processed/raceapp/runs/*.json
+!**/processed/raceapp/clearances/
+!**/processed/raceapp/clearances/*.json
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.png
+*.jpg
+*.jpeg
+!docs/images/
+!docs/images/*.png
+!docs/images/*.jpg
+__pycache__/
+*.pyc
+.venv/
+.env
+*.csv.gz
+*.zip

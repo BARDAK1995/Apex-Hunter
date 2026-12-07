@@ -1,0 +1,646 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ApexDesk · Tesla Autocross Telemetry &amp; Coaching</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body class="theme-light view-cockpit">
+  <!-- Top Pit-Wall Command Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand" title="ApexDesk Tesla Autocross Telemetry">
+        <span class="brand-dot"></span>
+        <span class="brand-name">APEXDESK</span>
+        <span class="brand-sub">AUTOCROSS</span>
+      </div>
+      <div class="control-group">
+        <label class="sr-only" for="eventSelect">Event</label>
+        <select id="eventSelect" class="select select-event" title="Select event"></select>
+        <button id="btnOpenPaddock" class="btn btn-accent-soft" title="Upload TeslaCam runs, manage events &amp; edit official times">
+          + Upload / Runs
+        </button>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <div class="run-compare-bar">
+        <label class="run-picker run-a" title="Primary run (Run A)">
+          <span class="dot dot-a"></span>
+          <span class="picker-tag">A</span>
+          <select id="runASelect" class="select select-run"></select>
+        </label>
+        <button id="btnSwapRuns" class="btn btn-icon" title="Swap Run A and Run B" aria-label="Swap Run A and Run B">⇄</button>
+        <label class="run-picker run-b" title="Reference / Comparison run (Run B)">
+          <span class="dot dot-b"></span>
+          <span class="picker-tag">B</span>
+          <select id="runBSelect" class="select select-run"></select>
+        </label>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <nav class="view-tabs" aria-label="Workspace view">
+        <button class="tab-btn active" data-view="cockpit">Cockpit</button>
+        <button class="tab-btn" data-view="map">Map</button>
+        <button class="tab-btn" data-view="telemetry">Telemetry</button>
+        <button class="tab-btn" data-view="video">Video</button>
+        <button class="tab-btn" data-view="paddock">Paddock</button>
+      </nav>
+      <div class="util-group">
+        <button id="btnUnits" class="btn btn-ghost btn-sm" title="Toggle Imperial (mph/ft) vs Metric (km/h/m)">MPH·ft</button>
+        <button id="btnTheme" class="btn btn-ghost btn-sm" title="Toggle Daylight Light vs Dark Pit-Wall mode">☾ Pit</button>
+        <button id="btnExportVideo" class="btn btn-accent-soft btn-sm" title="Render shareable HD MP4 race video with telemetry HUD &amp; course maps">Export MP4</button>
+        <button id="btnExport" class="btn btn-ghost btn-sm" title="Export compact portable offline HTML report">Report</button>
+        <button id="btnHelp" class="btn btn-ghost btn-sm" title="Keyboard shortcuts">?</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Live Pipeline / Upload Progress Banner -->
+  <div id="jobBanner" class="job-banner" hidden>
+    <div class="job-banner-inner">
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="jobStage" class="job-stage">PROCESSING</span>
+      <span id="jobMessage" class="job-msg">Starting pipeline…</span>
+      <div class="job-bar-track"><div id="jobBarFill" class="job-bar-fill" style="width:0%"></div></div>
+      <span id="jobPct" class="job-pct mono">0%</span>
+    </div>
+  </div>
+
+  <!-- Empty / Unprocessed State Banner -->
+  <section id="emptyState" class="empty-state" hidden>
+    <div class="empty-card">
+      <div class="empty-badge">RACE-DAY READY</div>
+      <h1 id="emptyTitle">Welcome to ApexDesk</h1>
+      <p id="emptyDesc">Drop your decrypted TeslaCam MP4s or ZIPs to automatically extract SEI telemetry, fix GPS jumps, map cones, measure car-to-cone clearance, and generate segment coaching.</p>
+      <div class="empty-actions">
+        <button id="btnEmptyProcess" class="btn btn-primary">Process Event Now</button>
+        <button id="btnEmptyUpload" class="btn btn-secondary">Upload TeslaCam Clips</button>
+        <button id="btnEmptyNewEvent" class="btn btn-ghost">+ Create New Event</button>
+      </div>
+      <div id="emptyDropZone" class="drop-zone compact-drop">
+        <div class="drop-title">Drop TeslaCam .mp4 / .zip files or folder here</div>
+        <div class="drop-sub">Streams directly into <code>raw/</code> · Detects encrypted TTV headers automatically</div>
+      </div>
+      <label class="micro-check" style="margin-top:8px;justify-content:center">
+        <input id="chkEmptyAutoProcess" type="checkbox" checked>
+        Auto-process immediately after upload (4-stage Cone-SLAM pipeline)
+      </label>
+    </div>
+  </section>
+
+  <!-- Main Workspace -->
+  <main id="workspace" class="workspace" hidden>
+    <!-- Hero KPI & Top Coaching Strip -->
+    <section class="kpi-strip" aria-label="Run summary and top coaching fix">
+      <div class="kpi-card">
+        <div class="kpi-label">RUN A TIME <span id="kpiRunABadges" class="inline-badges"></span></div>
+        <div class="kpi-value mono" id="kpiRunATime">—</div>
+        <div class="kpi-sub mono" id="kpiRunASub">—</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">DELTA vs RUN B</div>
+        <div class="kpi-value mono" id="kpiDelta">—</div>
+        <div class="kpi-sub mono" id="kpiOptimalSub">—</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">PEAK PACE &amp; GRIP</div>
+        <div class="kpi-value mono" id="kpiGrip">—</div>
+        <div class="kpi-sub mono" id="kpiGripSub">—</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">TIGHTEST CONE ROOM</div>
+        <div class="kpi-value mono" id="kpiClearance">—</div>
+        <div class="kpi-sub mono" id="kpiClearanceSub">—</div>
+      </div>
+      <div class="kpi-card kpi-coach">
+        <div class="kpi-label">TOP FIX FOR NEXT HEAT</div>
+        <div class="kpi-coach-headline" id="kpiTopFixHeadline">Select two runs to see ranked time-gain fixes</div>
+        <div class="kpi-coach-row">
+          <span class="kpi-sub" id="kpiTopFixDetail">—</span>
+          <button id="btnJumpTopFix" class="btn btn-accent-soft btn-xs" hidden>Inspect &amp; Replay →</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Analysis Grid -->
+    <div id="analysisGrid" class="analysis-grid">
+      <!-- PANEL 1: Interactive High-Precision Course Map -->
+      <section id="panelMap" class="panel panel-map">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h2>Course Map &amp; Cone Room</h2>
+            <span id="mapCursorBadge" class="pill mono">0 m</span>
+            <span id="mapSlamBadge" class="pill pill-gain mono" hidden>Cone-SLAM Locked</span>
+          </div>
+          <div class="panel-tools">
+            <select id="mapColorBy" class="select select-xs" title="Color Run A racing line by">
+              <option value="speed">Line: Speed</option>
+              <option value="delta">Line: Time Δ</option>
+              <option value="brake">Line: Brake / Regen</option>
+              <option value="lat_g">Line: Lateral G</option>
+              <option value="clearance">Line: Cone Room</option>
+            </select>
+            <select id="mapCameraMode" class="select select-xs" title="Map camera framing">
+              <option value="fit">Full Course</option>
+              <option value="segment">Focus Segment</option>
+              <option value="follow">Follow Car</option>
+            </select>
+            <select id="compareSyncSelect" class="select select-xs" title="Choose Ghost Race sync gate or Same Meter line mode">
+              <option value="start" selected>Ghost · Start (0 m)</option>
+              <option value="segment">Ghost · Active Segment</option>
+              <option value="distance">Same Meter (Line)</option>
+            </select>
+            <button id="btnSyncHere" class="btn btn-xs btn-accent-soft" title="Pin Ghost Race sync gate at current cursor position">⌖ Sync Here</button>
+            <button id="btnToggleCones" class="btn btn-toggle btn-xs active" title="Show mapped cones &amp; corridor">Cones</button>
+            <button id="btnToggleRawGps" class="btn btn-toggle btn-xs" title="Compare Cone-SLAM locked line (solid) vs pre-SLAM GPS+IMU &amp; raw Tesla GPS (faded diagnostic)">Raw GPS</button>
+            <button id="btnGateTune" class="btn btn-toggle btn-xs" title="Fine-tune Start &amp; Finish gates">Tune Gates</button>
+            <div class="zoom-btns">
+              <button id="btnMapZoomIn" class="btn btn-xs btn-ghost" title="Zoom in">+</button>
+              <button id="btnMapZoomOut" class="btn btn-xs btn-ghost" title="Zoom out">−</button>
+              <button id="btnMapReset" class="btn btn-xs btn-ghost" title="Reset view">Fit</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Gate Tuner Bar (shown when Tune Gates is toggled on) -->
+        <div id="gateTuneBar" class="sub-toolbar gate-tune-bar" hidden>
+          <span class="tune-hint">Click/drag Start (green) or Finish (rose) gate on map, or drop at cursor:</span>
+          <button id="btnDropStartGate" class="btn btn-xs btn-secondary">Set Start @ Cursor</button>
+          <button id="btnDropFinishGate" class="btn btn-xs btn-secondary">Set Finish @ Cursor</button>
+          <button id="btnSaveGates" class="btn btn-xs btn-primary">Save &amp; Recompute</button>
+          <button id="btnResetGates" class="btn btn-xs btn-ghost">Reset Auto</button>
+          <button id="btnCancelGates" class="btn btn-xs btn-ghost">Cancel</button>
+        </div>
+
+        <div class="canvas-wrap map-wrap">
+          <canvas id="mapCanvas"></canvas>
+          <div id="mapLegend" class="map-legend"></div>
+          <div id="mapRoomHud" class="map-room-hud mono" hidden></div>
+          <!-- Cone Evidence Popover -->
+          <div id="conePopover" class="cone-popover" hidden>
+            <div class="popover-head">
+              <strong id="conePopTitle">Cone</strong>
+              <button id="btnCloseConePop" class="btn btn-xs btn-ghost" aria-label="Close">✕</button>
+            </div>
+            <div class="popover-img-wrap">
+              <img id="conePopImg" alt="Cone camera evidence">
+              <div id="conePopLoading" class="popover-loading">Loading frame…</div>
+            </div>
+            <div id="conePopMeta" class="popover-meta mono"></div>
+            <div class="popover-actions">
+              <button id="btnConeJumpVideo" class="btn btn-xs btn-primary">Jump Video to Cone</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANEL 2: Synchronized Multi-Camera Video Deck -->
+      <section id="panelVideo" class="panel panel-video">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h2>Tesla Multi-Cam Deck</h2>
+            <span id="videoClockBadge" class="pill mono">0.00 s</span>
+          </div>
+          <div class="panel-tools">
+            <div class="seg-pills" id="videoLayoutPills">
+              <button class="pill-btn active" data-layout="single" title="Single camera full detail">1-Cam</button>
+              <button class="pill-btn" data-layout="dual_fr" title="Front + Rear">F+R</button>
+              <button class="pill-btn" data-layout="quad" title="Front + Repeaters + Rear">4-Cam</button>
+              <button class="pill-btn" data-layout="six" title="All 6 Tesla cameras">6-Cam</button>
+              <button class="pill-btn" data-layout="compare" title="Run A vs Run B side-by-side">A vs B</button>
+            </div>
+            <select id="videoAngleSelect" class="select select-xs" title="Select camera angle">
+              <option value="front">Front</option>
+              <option value="back">Rear</option>
+              <option value="left_pillar">Left Pillar</option>
+              <option value="right_pillar">Right Pillar</option>
+              <option value="left_repeater">Left Repeater</option>
+              <option value="right_repeater">Right Repeater</option>
+            </select>
+            <button id="btnBlinkToggle" class="btn btn-xs btn-toggle" title="Instant toggle Run A / Run B video (Shortcut: C)">Run A</button>
+            <button id="btnVideoHud" class="btn btn-xs btn-toggle active" title="Toggle live telemetry HUD overlay">HUD</button>
+          </div>
+        </div>
+
+        <div id="videoStage" class="video-stage layout-single">
+          <div id="videoTiles" class="video-tiles"></div>
+          <canvas id="videoHudCanvas" class="video-hud-canvas"></canvas>
+          <div id="videoEmptyOverlay" class="video-empty" hidden></div>
+        </div>
+
+        <div class="video-transport">
+          <div class="transport-row">
+            <button id="btnPlay" class="btn btn-primary btn-sm" title="Play / Pause (Space)">▶ Play</button>
+            <button id="btnStepBack" class="btn btn-ghost btn-xs" title="Previous frame (Left Arrow)">−1f</button>
+            <button id="btnStepFwd" class="btn btn-ghost btn-xs" title="Next frame (Right Arrow)">+1f</button>
+            <select id="playbackRate" class="select select-xs" title="Playback speed">
+              <option value="0.25">0.25×</option>
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1.0×</option>
+              <option value="1.5">1.5×</option>
+              <option value="2">2.0×</option>
+            </select>
+            <input id="courseScrubber" class="scrubber" type="range" min="0" max="100" step="0.5" value="0" aria-label="Course distance scrubber">
+          </div>
+          <div class="transport-row transport-sub">
+            <div class="jump-group">
+              <span class="micro-label">Jump:</span>
+              <button id="btnJumpEntry" class="btn btn-xs btn-ghost">Entry</button>
+              <button id="btnJumpApex" class="btn btn-xs btn-ghost">Apex</button>
+              <button id="btnJumpExit" class="btn btn-xs btn-ghost">Exit</button>
+              <button id="btnJumpBrake" class="btn btn-xs btn-ghost">Brake Pt</button>
+            </div>
+            <div class="sync-group">
+              <label id="compareSyncWrap" class="micro-check" hidden>
+                <select id="compareSyncMode" class="select select-xs" title="Video A vs B Ghost Race sync gate">
+                  <option value="start" selected>Ghost · Start (0 m)</option>
+                  <option value="segment">Ghost · Active Segment</option>
+                  <option value="distance">Same Meter (Line)</option>
+                </select>
+              </label>
+              <span id="videoMetaInfo" class="micro-mono mono">—</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANEL 3: Distance-Aligned Stacked Telemetry Traces -->
+      <section id="panelTelemetry" class="panel panel-telemetry">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h2>Telemetry Traces</h2>
+            <span id="telemetryScopeBadge" class="pill">Full Course</span>
+            <button id="btnResetTelemetryZoom" class="btn btn-xs btn-ghost" hidden>Reset Zoom</button>
+          </div>
+          <div class="panel-tools">
+            <div class="seg-pills" id="xAxisPills">
+              <button class="pill-btn active" data-xaxis="distance">Distance</button>
+              <button class="pill-btn" data-xaxis="time">Time</button>
+            </div>
+            <div class="channel-toggles" id="channelToggles">
+              <button class="btn btn-xs btn-toggle active" data-ch="speed">Speed</button>
+              <button class="btn btn-xs btn-toggle active" data-ch="delta">Δt</button>
+              <button class="btn btn-xs btn-toggle active" data-ch="accel">G-Load</button>
+              <button class="btn btn-xs btn-toggle active" data-ch="inputs">Inputs</button>
+              <button class="btn btn-xs btn-toggle active" data-ch="line">Line &amp; Room</button>
+            </div>
+          </div>
+        </div>
+        <div id="telemetryReadout" class="telemetry-readout mono">Hover or scrub traces to inspect exact dual-run telemetry</div>
+        <div class="canvas-wrap telemetry-wrap">
+          <canvas id="telemetryCanvas"></canvas>
+        </div>
+      </section>
+
+      <!-- PANEL 4: Interactive G-G Friction Circle & Traction Utilization -->
+      <section id="panelGG" class="panel panel-gg">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h2>G-G Friction Circle</h2>
+          </div>
+          <div class="panel-tools">
+            <div class="seg-pills" id="ggScopePills">
+              <button class="pill-btn active" data-ggscope="lap">Full Lap</button>
+              <button class="pill-btn" data-ggscope="segment">Segment</button>
+            </div>
+          </div>
+        </div>
+        <div class="canvas-wrap gg-wrap">
+          <canvas id="ggCanvas"></canvas>
+        </div>
+        <div id="ggStatsGrid" class="gg-stats-grid mono"></div>
+      </section>
+
+      <!-- PANEL 5: Segment Waterfall, Line-Choice & Coaching Deep-Dive -->
+      <section id="panelSegments" class="panel panel-segments">
+        <div class="segments-layout">
+          <!-- Left: Waterfall & Optimal Lap -->
+          <div class="seg-list-col">
+            <div class="panel-head tight">
+              <div class="panel-title-wrap">
+                <h2>Course Segments</h2>
+                <span id="segCountBadge" class="pill mono">0</span>
+              </div>
+              <div class="panel-tools">
+                <button id="btnCompareOptimal" class="btn btn-xs btn-accent-soft" title="Set Run B to Theoretical Optimal (Purple) lap">vs Optimal</button>
+                <button id="btnAllSegments" class="btn btn-xs btn-ghost">Full Lap</button>
+              </div>
+            </div>
+            <div id="optimalBanner" class="optimal-banner mono" hidden></div>
+            <div id="segmentWaterfall" class="segment-waterfall"></div>
+          </div>
+
+          <!-- Right: Deep-Dive Inspector + Coaching Queue -->
+          <div class="seg-detail-col">
+            <div class="seg-detail-tabs">
+              <button class="subtab-btn active" data-subtab="playbook">Heat Playbook <span id="playbookCountBadge" class="pill pill-opt mono">0</span></button>
+              <button class="subtab-btn" data-subtab="inspector">Segment Deep-Dive</button>
+              <button class="subtab-btn" data-subtab="coaching">All Fixes <span id="coachCountBadge" class="pill mono">0</span></button>
+              <button class="subtab-btn" data-subtab="braking">Braking Zones</button>
+            </div>
+
+            <div id="subtabPlaybook" class="subtab-pane">
+              <div id="heatPlaybookList" class="playbook-list"></div>
+            </div>
+
+            <div id="subtabInspector" class="subtab-pane" hidden>
+              <div id="segmentInspector" class="segment-inspector">
+                <div class="muted-placeholder">Click any segment on the waterfall or course map to drill into speeds, braking points, line tradeoffs, cone clearance &amp; coaching.</div>
+              </div>
+            </div>
+
+            <div id="subtabCoaching" class="subtab-pane" hidden>
+              <div id="coachingList" class="coaching-list"></div>
+            </div>
+
+            <div id="subtabBraking" class="subtab-pane" hidden>
+              <div id="brakingZonesTable" class="table-scroll"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- PANEL 6: Paddock — Upload, Processing, Run Matrix & Diagnostics -->
+    <section id="panelPaddock" class="panel panel-paddock" hidden>
+      <div class="paddock-grid">
+        <!-- Event & Upload Column -->
+        <div class="paddock-card">
+          <div class="panel-head tight">
+            <h2>Event &amp; TeslaCam Ingest</h2>
+            <button id="btnNewEvent" class="btn btn-xs btn-accent-soft">+ New Event</button>
+          </div>
+
+          <div id="newEventRow" class="inline-form" hidden>
+            <input id="newEventName" type="text" class="input" placeholder="e.g. Indy SCCA Event 2 (2026-11-22)">
+            <button id="btnCreateEventConfirm" class="btn btn-xs btn-primary">Create</button>
+            <button id="btnCreateEventCancel" class="btn btn-xs btn-ghost">Cancel</button>
+          </div>
+
+          <div id="paddockDropZone" class="drop-zone">
+            <div class="drop-icon">⬆</div>
+            <div class="drop-title">Drag &amp; drop TeslaCam MP4s, ZIPs, or a folder</div>
+            <div class="drop-sub">Original filenames preserved · Encrypted TTV clips flagged immediately</div>
+            <div class="drop-buttons">
+              <label class="btn btn-secondary btn-sm">
+                Choose Files
+                <input id="fileInputFiles" type="file" multiple accept=".mp4,.zip,.json,.csv" hidden>
+              </label>
+              <label class="btn btn-ghost btn-sm">
+                Choose Folder
+                <input id="fileInputFolder" type="file" webkitdirectory multiple hidden>
+              </label>
+            </div>
+          </div>
+
+          <div id="uploadQueue" class="upload-queue" hidden></div>
+
+          <label class="micro-check" style="margin:6px 0 2px">
+            <input id="chkAutoProcess" type="checkbox" checked>
+            Auto-process immediately after upload (4-stage Cone-SLAM)
+          </label>
+
+          <div class="process-actions">
+            <button id="btnProcessFull" class="btn btn-primary">Process Event (4-Stage Cone-SLAM)</button>
+            <button id="btnProcessFast" class="btn btn-secondary">Fast Recompute (Telemetry + Cone-SLAM)</button>
+            <button id="btnProcessAnalytics" class="btn btn-ghost">Refresh Analytics Only</button>
+          </div>
+
+          <div id="paddockJobLog" class="job-log mono" hidden></div>
+        </div>
+
+        <!-- Run Leaderboard & Inline Metadata Editor -->
+        <div class="paddock-card paddock-runs-card">
+          <div class="panel-head tight">
+            <div>
+              <h2>Run Matrix &amp; Official Times</h2>
+              <p class="panel-subtitle">Click any official time, cone penalty (+2s), DNF, or note to edit inline — rankings &amp; optimal lap update immediately.</p>
+            </div>
+            <div class="panel-tools">
+              <label class="micro-check"><input id="chkShowWarmups" type="checkbox"> Show warm-ups / partials</label>
+              <button id="btnExportCsv" class="btn btn-xs btn-ghost">Export CSV</button>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table id="runsMatrixTable" class="data-table">
+              <thead>
+                <tr>
+                  <th>Run</th>
+                  <th>Status</th>
+                  <th>Clock</th>
+                  <th>Telemetry (s)</th>
+                  <th>Official (s)</th>
+                  <th>Cones (+2s)</th>
+                  <th>DNF</th>
+                  <th>Adj. Time</th>
+                  <th>Peak Speed</th>
+                  <th>Peak Lat G</th>
+                  <th>Min Room</th>
+                  <th>Notes</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="runsMatrixBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Session Health: Tire Grip, Front Bite & EV Power Trends -->
+        <div class="paddock-card paddock-trends-card">
+          <div class="panel-head tight">
+            <div>
+              <div class="panel-title-wrap">
+                <h2>Session Health · Tire Grip, Front Bite &amp; EV Power</h2>
+                <span id="trendsPeakBadge" class="pill pill-gain mono" hidden></span>
+              </div>
+              <p id="trendsHeatSummary" class="panel-subtitle">Track tire warm-up, late-heat fade, front bite &amp; straight-line EV power across heats. Click any run dot to load as Run A.</p>
+            </div>
+            <div id="trendsSeriesToggles" class="panel-tools">
+              <button type="button" class="btn btn-toggle btn-xs trend-toggle active" data-series="grip" style="--series-col:var(--gain)">Grip Index</button>
+              <button type="button" class="btn btn-toggle btn-xs trend-toggle active" data-series="bite" style="--series-col:var(--run-b)">Front Bite / Push</button>
+              <button type="button" class="btn btn-toggle btn-xs trend-toggle active" data-series="power" id="btnTrendPower" style="--series-col:var(--run-a)">EV Power (&gt;45 mph)</button>
+              <button type="button" class="btn btn-toggle btn-xs trend-toggle" data-series="lap" style="--series-col:var(--optimal)">Lap Time</button>
+            </div>
+          </div>
+
+          <div id="sessionTrendsAlerts" class="trends-alerts"></div>
+
+          <div id="sessionTrendsWrap" class="trends-canvas-wrap">
+            <canvas id="sessionTrendsCanvas"></canvas>
+            <div id="trendsTooltip" class="trends-tooltip mono" hidden></div>
+          </div>
+        </div>
+
+        <!-- Event Health, Camera Sync & Diagnostics -->
+        <div class="paddock-card paddock-diag-card">
+          <details id="diagDetails">
+            <summary><strong>Event Diagnostics · Camera Sync, Lens Calibration &amp; Intake Alerts</strong> <span id="diagIssuesBadge" class="pill mono">0 alerts</span></summary>
+            <div id="diagContent" class="diag-content mono"></div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Toast Stack -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <!-- Export Race Video (MP4) Modal -->
+  <div id="videoExportModal" class="modal-backdrop" hidden>
+    <div class="modal-card modal-wide">
+      <div class="panel-head tight">
+        <div class="panel-title-wrap">
+          <h2>Export Shareable Race Video (HD MP4)</h2>
+          <span id="vidExpEventBadge" class="pill mono">—</span>
+        </div>
+        <button id="btnCloseVidExp" class="btn btn-xs btn-ghost" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- Layout Picker -->
+        <div class="form-section">
+          <div class="form-label">Video Layout</div>
+          <div id="vidExpLayouts" class="layout-cards">
+            <button type="button" class="layout-card active" data-layout="three_views">
+              <div class="lc-title">3-View · Classic</div>
+              <div class="lc-sub">Front + mirrored 2 sides + HUD</div>
+            </button>
+            <button type="button" class="layout-card" data-layout="four_views">
+              <div class="lc-title">4-View · Full Surround</div>
+              <div class="lc-sub">Front + 2 sides + rectified rear</div>
+            </button>
+            <button type="button" class="layout-card" data-layout="front_hud">
+              <div class="lc-title">1-View · Front + HUD</div>
+              <div class="lc-sub">Clean full front + maps &amp; G-circle</div>
+            </button>
+            <button type="button" class="layout-card" data-layout="compare_ab">
+              <div class="lc-title">A vs B · Split Ghost</div>
+              <div class="lc-sub">Side-by-side synced ghost battle</div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Run & Options Grid -->
+        <div class="form-grid">
+          <label class="form-field">
+            <span class="form-label">Primary Run (A)</span>
+            <select id="vidExpRunA" class="select"></select>
+          </label>
+          <label class="form-field">
+            <span class="form-label">Clip Scope</span>
+            <select id="vidExpScope" class="select"></select>
+          </label>
+
+          <label id="vidExpCompareWrap" class="form-field" hidden>
+            <span class="form-label">Compare Run (B)</span>
+            <select id="vidExpRunB" class="select"></select>
+          </label>
+          <label id="vidExpSyncWrap" class="form-field" hidden>
+            <span class="form-label">Ghost Sync Mode</span>
+            <select id="vidExpSync" class="select">
+              <option value="ghost">Ghost Race (Time-Synced from Gate)</option>
+              <option value="distance">Same Meter (Side-by-Side Line)</option>
+            </select>
+          </label>
+
+          <label class="form-field">
+            <span class="form-label">Quality &amp; Resolution</span>
+            <select id="vidExpQuality" class="select">
+              <option value="master" selected>2.9K Native Master · 36 fps (CRF 15)</option>
+              <option value="high_1080p">1080p High · 36 fps (CRF 17)</option>
+              <option value="fast_720p">720p Fast · 30 fps (CRF 20)</option>
+            </select>
+          </label>
+          <label class="form-field">
+            <span class="form-label">Units &amp; Frame Rate</span>
+            <div class="inline-pair">
+              <select id="vidExpUnits" class="select">
+                <option value="imperial">MPH · ft</option>
+                <option value="metric">KM/H · m</option>
+              </select>
+              <select id="vidExpFps" class="select">
+                <option value="36" selected>36 fps</option>
+                <option value="30">30 fps</option>
+              </select>
+            </div>
+          </label>
+
+          <label id="vidExpSideWrap" class="form-field form-span-2">
+            <span class="form-label">Side Cameras</span>
+            <select id="vidExpSides" class="select">
+              <option value="auto" selected>Auto (Repeaters → Pillars)</option>
+              <option value="repeaters">Repeaters Only</option>
+              <option value="pillars">Pillars Only</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="form-row-between">
+          <label class="micro-check">
+            <input id="vidExpMaps" type="checkbox" checked>
+            Include Full-Course Cone Map &amp; Top-Right Zoom Tracking Map Overlays
+          </label>
+          <span id="vidExpSyncHint" class="micro-mono mono" hidden></span>
+        </div>
+
+        <!-- Render Action + Live Progress -->
+        <div class="vid-exp-actions">
+          <button id="btnStartVidExport" class="btn btn-primary">Render 2.9K MP4</button>
+          <div id="vidExpProgressWrap" class="vid-exp-progress" hidden>
+            <div class="vid-exp-prog-row">
+              <span id="vidExpProgMsg" class="micro-mono">Preparing…</span>
+              <span id="vidExpProgPct" class="mono val-a">0%</span>
+            </div>
+            <div class="job-bar-track" style="width:100%"><div id="vidExpProgFill" class="job-bar-fill" style="width:0%"></div></div>
+          </div>
+        </div>
+
+        <!-- Preview Player (shown once rendered or when playing an existing clip) -->
+        <div id="vidExpPreviewWrap" class="vid-exp-preview" hidden>
+          <div class="form-row-between" style="margin-bottom:6px">
+            <strong id="vidExpPreviewTitle" class="mono" style="font-size:12px">Preview</strong>
+            <div class="panel-tools">
+              <span id="vidExpPreviewMeta" class="pill mono"></span>
+              <a id="btnVidExpDownload" class="btn btn-xs btn-primary" download>⬇ Download .mp4</a>
+            </div>
+          </div>
+          <video id="vidExpPreviewPlayer" controls playsinline preload="metadata"></video>
+        </div>
+
+        <!-- Previously Rendered Clips List -->
+        <div class="form-section" style="margin-top:10px">
+          <div class="form-row-between" style="margin-bottom:5px">
+            <span class="form-label">Previously Rendered MP4s</span>
+            <button id="btnRefreshExports" class="btn btn-xs btn-ghost">↻ Refresh</button>
+          </div>
+          <div id="vidExpHistory" class="vid-exp-history mono">Loading…</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Modal -->
+  <div id="helpModal" class="modal-backdrop" hidden>
+    <div class="modal-card">
+      <div class="panel-head tight">
+        <h2>Keyboard Shortcuts &amp; Pit-Wall Tips</h2>
+        <button id="btnCloseHelp" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <div class="shortcuts-grid mono">
+        <div><kbd>Space</kbd></div><div>Play / Pause synced multi-cam video</div>
+        <div><kbd>←</kbd> / <kbd>→</kbd></div><div>Step −1 / +1 native frame (or 1m distance)</div>
+        <div><kbd>Shift + ←/→</kbd></div><div>Jump ±10 meters along course</div>
+        <div><kbd>C</kbd></div><div>Instant blink-toggle Run A ↔ Run B video</div>
+        <div><kbd>Esc</kbd></div><div>Reset segment focus to full course</div>
+        <div><kbd>T</kbd></div><div>Toggle Dark Pit-Wall ↔ High-Contrast Daylight Sun</div>
+        <div><kbd>U</kbd></div><div>Toggle Imperial (mph/ft) ↔ Metric (km/h/m)</div>
+        <div><kbd>1–5</kbd></div><div>Switch views (Cockpit / Map / Telemetry / Video / Paddock)</div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

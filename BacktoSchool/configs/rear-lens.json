@@ -1,0 +1,16 @@
+{
+  "camera": "back",
+  "projection": "equidistant",
+  "image_size_px": [
+    840,
+    544
+  ],
+  "center_px": [
+    420.0,
+    272.0
+  ],
+  "focal_length_px": 266.285272,
+  "rectified_horizontal_fov_deg": 120,
+  "source": "Salem TestnTune rear-lens calibration, transferred to matching 1448 x 938 uncropped rear camera",
+  "scope": "BacktoSchool pavement edge checks on Run 1 Part 1 at 55 s and Run 2 at 10 s. Median line errors on three edges decreased from 3.52, 3.22 and 1.48 pixels to 0.56, 0.41 and 0.19 at analysis width 840."
+}

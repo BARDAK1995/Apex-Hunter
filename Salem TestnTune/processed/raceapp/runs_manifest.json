@@ -1,0 +1,1109 @@
+{
+  "runs": [
+    {
+      "run_id": "run_01",
+      "label": "Run 1",
+      "run_number": 1,
+      "activity_type": "race",
+      "status": "complete",
+      "start_wall_iso": "2026-11-15T11:07:26",
+      "clock_str": "11:07:26",
+      "elapsed_s": 32.1027,
+      "nose_corrected_s": 32.2299,
+      "covered_s_range": [
+        0.0,
+        561.526
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-11-15_11-06-29",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_11-06-29-front.mp4",
+          "start_run_t": -0.007527,
+          "end_run_t": 1.954673,
+          "clip_pts_start": 57.6985,
+          "clip_pts_end": 59.6607,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_11-06-29-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_11-06-29-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_11-06-29-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_11-06-29-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_11-06-29-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_11-06-29-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0034,
+            "right_pillar": 0.002,
+            "left_repeater": -0.0079,
+            "right_repeater": -0.0018,
+            "back": 0.2605
+          }
+        },
+        {
+          "clip_idx": 1,
+          "stamp": "2026-11-15_11-07-30",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_11-07-30-front.mp4",
+          "start_run_t": 2.287989,
+          "end_run_t": 32.367589,
+          "clip_pts_start": 0.0,
+          "clip_pts_end": 30.0796,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_11-07-30-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_11-07-30-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_11-07-30-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_11-07-30-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_11-07-30-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_11-07-30-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0003,
+            "right_pillar": -0.0087,
+            "left_repeater": 0.0028,
+            "right_repeater": 0.0002,
+            "back": -0.2445
+          }
+        }
+      ],
+      "join_gaps": [
+        {
+          "run_t": 2.1213,
+          "gap_s": 0.3333,
+          "seq_delta": 12
+        }
+      ],
+      "se2_align": {
+        "dx": -0.2292,
+        "dy": -0.9379,
+        "dtheta_deg": -0.4761
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 5,
+        "max_raw_jump_m": 4.012,
+        "cross_track_med_m": 0.1521,
+        "roll_alpha": 0.9216,
+        "ax_bias": 0.2287,
+        "ay_bias": -0.0637,
+        "imu_delay_frames": 2,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 0.6204,
+        "pose_shift_max_m": 1.3181,
+        "yaw_corr_max_deg": 1.062,
+        "max_kinematic_step_err_m": 0.0106,
+        "observations_used": 154
+      }
+    },
+    {
+      "run_id": "run_02",
+      "label": "Run 2",
+      "run_number": 2,
+      "activity_type": "race",
+      "status": "complete",
+      "start_wall_iso": "2026-11-15T11:17:21",
+      "clock_str": "11:17:21",
+      "elapsed_s": 31.5542,
+      "nose_corrected_s": 31.6725,
+      "covered_s_range": [
+        0.0,
+        561.526
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-11-15_11-16-43",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_11-16-43-front.mp4",
+          "start_run_t": -0.01327,
+          "end_run_t": 21.06303,
+          "clip_pts_start": 38.9488,
+          "clip_pts_end": 60.0251,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_11-16-43-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_11-16-43-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_11-16-43-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_11-16-43-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_11-16-43-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_11-16-43-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0005,
+            "right_pillar": -0.0036,
+            "left_repeater": -0.0131,
+            "right_repeater": 0.0006,
+            "back": -0.2413
+          }
+        },
+        {
+          "clip_idx": 1,
+          "stamp": "2026-11-15_11-17-43",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_11-17-43-front.mp4",
+          "start_run_t": 21.535253,
+          "end_run_t": 31.842553,
+          "clip_pts_start": 0.0,
+          "clip_pts_end": 10.3073,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_11-17-43-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_11-17-43-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_11-17-43-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_11-17-43-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_11-17-43-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_11-17-43-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": -0.0014,
+            "right_pillar": -0.0128,
+            "left_repeater": 0.0002,
+            "right_repeater": -0.0002,
+            "back": 0.25065
+          }
+        }
+      ],
+      "join_gaps": [
+        {
+          "run_t": 21.2991,
+          "gap_s": 0.4722,
+          "seq_delta": 17
+        }
+      ],
+      "se2_align": {
+        "dx": 0.989,
+        "dy": -2.4541,
+        "dtheta_deg": -0.9387
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 18,
+        "max_raw_jump_m": 10.966,
+        "cross_track_med_m": 0.2709,
+        "roll_alpha": 0.922,
+        "ax_bias": 0.245,
+        "ay_bias": -0.0637,
+        "imu_delay_frames": 3,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 1.6068,
+        "pose_shift_max_m": 2.8563,
+        "yaw_corr_max_deg": 1.107,
+        "max_kinematic_step_err_m": 0.0096,
+        "observations_used": 129
+      }
+    },
+    {
+      "run_id": "run_03",
+      "label": "Run 3",
+      "run_number": 3,
+      "activity_type": "race",
+      "status": "complete",
+      "start_wall_iso": "2026-11-15T11:26:09",
+      "clock_str": "11:26:09",
+      "elapsed_s": 31.7686,
+      "nose_corrected_s": 31.896,
+      "covered_s_range": [
+        0.0,
+        561.526
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-11-15_11-26-00",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_11-26-00-front.mp4",
+          "start_run_t": -0.0244,
+          "end_run_t": 32.1403,
+          "clip_pts_start": 9.4403,
+          "clip_pts_end": 41.605,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_11-26-00-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_11-26-00-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_11-26-00-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_11-26-00-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_11-26-00-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_11-26-00-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0015,
+            "right_pillar": -0.0038,
+            "left_repeater": -0.0129,
+            "right_repeater": -0.0202,
+            "back": 0.2246
+          }
+        }
+      ],
+      "join_gaps": [],
+      "se2_align": {
+        "dx": 0.0,
+        "dy": 0.0,
+        "dtheta_deg": 0.0
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 7,
+        "max_raw_jump_m": 2.894,
+        "cross_track_med_m": 0.4316,
+        "roll_alpha": 0.9056,
+        "ax_bias": 0.2488,
+        "ay_bias": -0.0725,
+        "imu_delay_frames": 2,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 0.8827,
+        "pose_shift_max_m": 1.4425,
+        "yaw_corr_max_deg": 2.2,
+        "max_kinematic_step_err_m": 0.0135,
+        "observations_used": 150
+      }
+    },
+    {
+      "run_id": "run_04",
+      "label": "Run 4",
+      "run_number": 4,
+      "activity_type": "race",
+      "status": "complete",
+      "start_wall_iso": "2026-11-15T12:16:30",
+      "clock_str": "12:16:30",
+      "elapsed_s": 31.2368,
+      "nose_corrected_s": 31.3698,
+      "covered_s_range": [
+        0.0,
+        561.526
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-11-15_12-15-35",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_12-15-35-front.mp4",
+          "start_run_t": -0.018215,
+          "end_run_t": 4.257985,
+          "clip_pts_start": 55.5004,
+          "clip_pts_end": 59.7766,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_12-15-35-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_12-15-35-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_12-15-35-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_12-15-35-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_12-15-35-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_12-15-35-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.4999,
+            "right_pillar": -0.0014,
+            "left_repeater": 0.4979,
+            "right_repeater": 0.4956,
+            "back": 0.3726
+          }
+        },
+        {
+          "clip_idx": 1,
+          "stamp": "2026-11-15_12-16-35",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_12-16-35-front.mp4",
+          "start_run_t": 4.480204,
+          "end_run_t": 31.680104,
+          "clip_pts_start": 0.0,
+          "clip_pts_end": 27.1999,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_12-16-35-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_12-16-35-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_12-16-35-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_12-16-35-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_12-16-35-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_12-16-35-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": -0.0018,
+            "right_pillar": -0.00235,
+            "left_repeater": -0.0123,
+            "right_repeater": -0.0016,
+            "back": -0.1533
+          }
+        }
+      ],
+      "join_gaps": [
+        {
+          "run_t": 4.3691,
+          "gap_s": 0.2222,
+          "seq_delta": 8
+        }
+      ],
+      "se2_align": {
+        "dx": -1.9604,
+        "dy": -4.346,
+        "dtheta_deg": -1.5337
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 11,
+        "max_raw_jump_m": 9.766,
+        "cross_track_med_m": 0.2708,
+        "roll_alpha": 0.9085,
+        "ax_bias": 0.0637,
+        "ay_bias": -0.0625,
+        "imu_delay_frames": 1,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 1.1517,
+        "pose_shift_max_m": 2.0775,
+        "yaw_corr_max_deg": 2.071,
+        "max_kinematic_step_err_m": 0.0147,
+        "observations_used": 149
+      }
+    },
+    {
+      "run_id": "run_05",
+      "label": "Run 5",
+      "run_number": 5,
+      "activity_type": "race",
+      "status": "complete",
+      "start_wall_iso": "2026-11-15T12:23:31",
+      "clock_str": "12:23:31",
+      "elapsed_s": 31.001,
+      "nose_corrected_s": 31.1371,
+      "covered_s_range": [
+        0.0,
+        561.526
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-11-15_12-23-00",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_12-23-00-front.mp4",
+          "start_run_t": -0.022826,
+          "end_run_t": 28.228774,
+          "clip_pts_start": 31.7381,
+          "clip_pts_end": 59.9897,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_12-23-00-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_12-23-00-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_12-23-00-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_12-23-00-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_12-23-00-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_12-23-00-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0047,
+            "right_pillar": 0.0,
+            "left_repeater": -0.0081,
+            "right_repeater": 0.0034,
+            "back": -0.1379
+          }
+        },
+        {
+          "clip_idx": 1,
+          "stamp": "2026-11-15_12-24-01",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_12-24-01-front.mp4",
+          "start_run_t": 28.728756,
+          "end_run_t": 31.394256,
+          "clip_pts_start": 0.0,
+          "clip_pts_end": 2.6655,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_12-24-01-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_12-24-01-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_12-24-01-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_12-24-01-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_12-24-01-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_12-24-01-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0004,
+            "right_pillar": -0.0082,
+            "left_repeater": -0.0141,
+            "right_repeater": 0.0002,
+            "back": -0.1496
+          }
+        }
+      ],
+      "join_gaps": [
+        {
+          "run_t": 28.4788,
+          "gap_s": 0.5,
+          "seq_delta": 18
+        }
+      ],
+      "se2_align": {
+        "dx": -1.3639,
+        "dy": -2.0614,
+        "dtheta_deg": -0.7361
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 1,
+        "max_raw_jump_m": 2.155,
+        "cross_track_med_m": 0.2462,
+        "roll_alpha": 0.9511,
+        "ax_bias": 0.2662,
+        "ay_bias": -0.0675,
+        "imu_delay_frames": 2,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 0.4973,
+        "pose_shift_max_m": 1.1656,
+        "yaw_corr_max_deg": 0.955,
+        "max_kinematic_step_err_m": 0.0078,
+        "observations_used": 150
+      }
+    },
+    {
+      "run_id": "run_06",
+      "label": "Run 6",
+      "run_number": 6,
+      "activity_type": "race",
+      "status": "complete",
+      "start_wall_iso": "2026-11-15T12:29:01",
+      "clock_str": "12:29:01",
+      "elapsed_s": 30.801,
+      "nose_corrected_s": 30.9217,
+      "covered_s_range": [
+        0.0,
+        561.526
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-11-15_12-28-03",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_12-28-03-front.mp4",
+          "start_run_t": -3.9e-05,
+          "end_run_t": 1.723761,
+          "clip_pts_start": 58.5464,
+          "clip_pts_end": 60.2702,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_12-28-03-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_12-28-03-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_12-28-03-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_12-28-03-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_12-28-03-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_12-28-03-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0031,
+            "right_pillar": 0.00305,
+            "left_repeater": -0.0046,
+            "right_repeater": -0.0001,
+            "back": -0.1248
+          }
+        },
+        {
+          "clip_idx": 1,
+          "stamp": "2026-11-15_12-29-03",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_12-29-03-front.mp4",
+          "start_run_t": 2.445886,
+          "end_run_t": 31.049086,
+          "clip_pts_start": 0.0,
+          "clip_pts_end": 28.6032,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_12-29-03-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_12-29-03-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_12-29-03-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_12-29-03-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_12-29-03-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_12-29-03-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0005,
+            "right_pillar": 0.0115,
+            "left_repeater": 0.0092,
+            "right_repeater": 0.0006,
+            "back": 0.3544
+          }
+        }
+      ],
+      "join_gaps": [
+        {
+          "run_t": 2.0848,
+          "gap_s": 0.7221,
+          "seq_delta": 26
+        }
+      ],
+      "se2_align": {
+        "dx": 0.7657,
+        "dy": -1.6526,
+        "dtheta_deg": -0.9766
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 9,
+        "max_raw_jump_m": 9.448,
+        "cross_track_med_m": 0.1617,
+        "roll_alpha": 0.9123,
+        "ax_bias": 0.2675,
+        "ay_bias": -0.0587,
+        "imu_delay_frames": 2,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 0.9993,
+        "pose_shift_max_m": 2.0296,
+        "yaw_corr_max_deg": 1.921,
+        "max_kinematic_step_err_m": 0.0083,
+        "observations_used": 147
+      }
+    },
+    {
+      "run_id": "run_07",
+      "label": "Run 7",
+      "run_number": 7,
+      "activity_type": "race",
+      "status": "complete",
+      "start_wall_iso": "2026-11-15T15:03:52",
+      "clock_str": "15:03:52",
+      "elapsed_s": 30.6982,
+      "nose_corrected_s": 30.8322,
+      "covered_s_range": [
+        0.0,
+        561.526
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-11-15_15-03-19",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_15-03-19-front.mp4",
+          "start_run_t": -0.011324,
+          "end_run_t": 26.626476,
+          "clip_pts_start": 33.0792,
+          "clip_pts_end": 59.717,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_15-03-19-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_15-03-19-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_15-03-19-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_15-03-19-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_15-03-19-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_15-03-19-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0012,
+            "right_pillar": -0.028,
+            "left_repeater": 0.0029,
+            "right_repeater": 0.0016,
+            "back": -0.0852
+          }
+        },
+        {
+          "clip_idx": 1,
+          "stamp": "2026-11-15_15-04-19",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_15-04-19-front.mp4",
+          "start_run_t": 26.904242,
+          "end_run_t": 31.072242,
+          "clip_pts_start": 0.0,
+          "clip_pts_end": 4.168,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_15-04-19-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_15-04-19-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_15-04-19-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_15-04-19-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_15-04-19-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_15-04-19-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": -0.001,
+            "right_pillar": -0.0204,
+            "left_repeater": 0.0002,
+            "right_repeater": -0.0008,
+            "back": -0.0902
+          }
+        }
+      ],
+      "join_gaps": [
+        {
+          "run_t": 26.7654,
+          "gap_s": 0.2778,
+          "seq_delta": 10
+        }
+      ],
+      "se2_align": {
+        "dx": -1.9443,
+        "dy": -1.9071,
+        "dtheta_deg": -1.1847
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 6,
+        "max_raw_jump_m": 10.136,
+        "cross_track_med_m": 0.5942,
+        "roll_alpha": 0.9011,
+        "ax_bias": 0.2625,
+        "ay_bias": -0.07,
+        "imu_delay_frames": 5,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 1.5472,
+        "pose_shift_max_m": 2.7404,
+        "yaw_corr_max_deg": 2.2,
+        "max_kinematic_step_err_m": 0.021,
+        "observations_used": 153
+      }
+    },
+    {
+      "run_id": "run_08",
+      "label": "Run 8",
+      "run_number": 8,
+      "activity_type": "race",
+      "status": "complete",
+      "start_wall_iso": "2026-11-15T15:09:05",
+      "clock_str": "15:09:05",
+      "elapsed_s": 30.3479,
+      "nose_corrected_s": 30.4893,
+      "covered_s_range": [
+        0.0,
+        561.526
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-11-15_15-08-26",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_15-08-26-front.mp4",
+          "start_run_t": -0.008293,
+          "end_run_t": 19.733307,
+          "clip_pts_start": 39.9101,
+          "clip_pts_end": 59.6517,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_15-08-26-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_15-08-26-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_15-08-26-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_15-08-26-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_15-08-26-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_15-08-26-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": -0.0011,
+            "right_pillar": -0.0157,
+            "left_repeater": 0.0088,
+            "right_repeater": -0.0021,
+            "back": -0.0859
+          }
+        },
+        {
+          "clip_idx": 1,
+          "stamp": "2026-11-15_15-09-26",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_15-09-26-front.mp4",
+          "start_run_t": 20.0666,
+          "end_run_t": 30.7964,
+          "clip_pts_start": 0.0,
+          "clip_pts_end": 10.7298,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_15-09-26-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_15-09-26-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_15-09-26-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_15-09-26-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_15-09-26-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_15-09-26-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": -0.0003,
+            "right_pillar": -0.0271,
+            "left_repeater": -0.015,
+            "right_repeater": 0.0001,
+            "back": -0.0766
+          }
+        }
+      ],
+      "join_gaps": [
+        {
+          "run_t": 19.9,
+          "gap_s": 0.3333,
+          "seq_delta": 12
+        }
+      ],
+      "se2_align": {
+        "dx": -1.3755,
+        "dy": -1.5612,
+        "dtheta_deg": -1.2863
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 3,
+        "max_raw_jump_m": 4.718,
+        "cross_track_med_m": 0.2643,
+        "roll_alpha": 0.9087,
+        "ax_bias": 0.0875,
+        "ay_bias": -0.07,
+        "imu_delay_frames": 2,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 0.6691,
+        "pose_shift_max_m": 1.4086,
+        "yaw_corr_max_deg": 0.727,
+        "max_kinematic_step_err_m": 0.0084,
+        "observations_used": 125
+      }
+    },
+    {
+      "run_id": "run_09",
+      "label": "Run 9",
+      "run_number": 9,
+      "activity_type": "race",
+      "status": "complete",
+      "start_wall_iso": "2026-11-15T15:13:14",
+      "clock_str": "15:13:14",
+      "elapsed_s": 30.2365,
+      "nose_corrected_s": 30.3784,
+      "covered_s_range": [
+        0.0,
+        561.526
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-11-15_15-12-27",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_15-12-27-front.mp4",
+          "start_run_t": -0.004484,
+          "end_run_t": 12.555416,
+          "clip_pts_start": 47.1894,
+          "clip_pts_end": 59.7493,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_15-12-27-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_15-12-27-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_15-12-27-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_15-12-27-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_15-12-27-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_15-12-27-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0022,
+            "right_pillar": -0.0283,
+            "left_repeater": -0.0083,
+            "right_repeater": -0.0228,
+            "back": -0.0723
+          }
+        },
+        {
+          "clip_idx": 1,
+          "stamp": "2026-11-15_15-13-27",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_15-13-27-front.mp4",
+          "start_run_t": 12.805418,
+          "end_run_t": 30.611718,
+          "clip_pts_start": 0.0,
+          "clip_pts_end": 17.8063,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_15-13-27-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_15-13-27-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_15-13-27-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_15-13-27-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_15-13-27-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_15-13-27-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0004,
+            "right_pillar": -0.0298,
+            "left_repeater": -0.0003,
+            "right_repeater": 0.0002,
+            "back": -0.0732
+          }
+        }
+      ],
+      "join_gaps": [
+        {
+          "run_t": 12.6804,
+          "gap_s": 0.25,
+          "seq_delta": 9
+        }
+      ],
+      "se2_align": {
+        "dx": 0.2381,
+        "dy": -0.2652,
+        "dtheta_deg": -0.3731
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 20,
+        "max_raw_jump_m": 8.961,
+        "cross_track_med_m": 0.15,
+        "roll_alpha": 0.9087,
+        "ax_bias": 0.0875,
+        "ay_bias": -0.07,
+        "imu_delay_frames": 2,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 0.5709,
+        "pose_shift_max_m": 1.0015,
+        "yaw_corr_max_deg": 1.808,
+        "max_kinematic_step_err_m": 0.0113,
+        "observations_used": 119
+      }
+    },
+    {
+      "run_id": "run_10",
+      "label": "Run 10",
+      "run_number": 10,
+      "activity_type": "race",
+      "status": "complete",
+      "start_wall_iso": "2026-11-15T15:17:32",
+      "clock_str": "15:17:32",
+      "elapsed_s": 30.1695,
+      "nose_corrected_s": 30.307,
+      "covered_s_range": [
+        0.0,
+        561.526
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-11-15_15-16-44",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_15-16-44-front.mp4",
+          "start_run_t": -0.015717,
+          "end_run_t": 11.654383,
+          "clip_pts_start": 48.412,
+          "clip_pts_end": 60.0821,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_15-16-44-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_15-16-44-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_15-16-44-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_15-16-44-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_15-16-44-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_15-16-44-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0022,
+            "right_pillar": -0.0275,
+            "left_repeater": 0.0018,
+            "right_repeater": -0.0231,
+            "back": -0.0911
+          }
+        },
+        {
+          "clip_idx": 1,
+          "stamp": "2026-11-15_15-17-45",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_15-17-45-front.mp4",
+          "start_run_t": 12.071057,
+          "end_run_t": 30.569657,
+          "clip_pts_start": 0.0,
+          "clip_pts_end": 18.4986,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_15-17-45-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_15-17-45-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_15-17-45-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_15-17-45-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_15-17-45-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_15-17-45-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0013,
+            "right_pillar": -0.0374,
+            "left_repeater": 0.0004,
+            "right_repeater": 0.0009,
+            "back": -0.0811
+          }
+        }
+      ],
+      "join_gaps": [
+        {
+          "run_t": 11.8627,
+          "gap_s": 0.4167,
+          "seq_delta": 15
+        }
+      ],
+      "se2_align": {
+        "dx": -0.0754,
+        "dy": -1.0783,
+        "dtheta_deg": -0.592
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 9,
+        "max_raw_jump_m": 6.341,
+        "cross_track_med_m": 0.2712,
+        "roll_alpha": 0.9006,
+        "ax_bias": 0.2325,
+        "ay_bias": -0.0625,
+        "imu_delay_frames": 4,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 1.0747,
+        "pose_shift_max_m": 1.8167,
+        "yaw_corr_max_deg": 1.387,
+        "max_kinematic_step_err_m": 0.0109,
+        "observations_used": 117
+      }
+    },
+    {
+      "run_id": "run_11",
+      "label": "Run 11",
+      "run_number": 11,
+      "activity_type": "race",
+      "status": "complete",
+      "start_wall_iso": "2026-11-15T15:22:07",
+      "clock_str": "15:22:07",
+      "elapsed_s": 30.2496,
+      "nose_corrected_s": 30.39,
+      "covered_s_range": [
+        0.0,
+        561.526
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-11-15_15-21-46",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_15-21-46-front.mp4",
+          "start_run_t": -0.003761,
+          "end_run_t": 30.579139,
+          "clip_pts_start": 21.5421,
+          "clip_pts_end": 52.125,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_15-21-46-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_15-21-46-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_15-21-46-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_15-21-46-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_15-21-46-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_15-21-46-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0008,
+            "right_pillar": -0.0058,
+            "left_repeater": 0.0118,
+            "right_repeater": 0.0005,
+            "back": -0.0763
+          }
+        }
+      ],
+      "join_gaps": [],
+      "se2_align": {
+        "dx": -0.2311,
+        "dy": -0.3666,
+        "dtheta_deg": -0.5121
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 1,
+        "max_raw_jump_m": 1.883,
+        "cross_track_med_m": 0.3027,
+        "roll_alpha": 0.9395,
+        "ax_bias": 0.2525,
+        "ay_bias": -0.0725,
+        "imu_delay_frames": 3,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 0.6493,
+        "pose_shift_max_m": 0.957,
+        "yaw_corr_max_deg": 1.487,
+        "max_kinematic_step_err_m": 0.0098,
+        "observations_used": 116
+      }
+    },
+    {
+      "run_id": "run_12",
+      "label": "Run 12",
+      "run_number": 12,
+      "activity_type": "race",
+      "status": "complete",
+      "start_wall_iso": "2026-11-15T15:26:49",
+      "clock_str": "15:26:49",
+      "elapsed_s": 30.4183,
+      "nose_corrected_s": 30.5575,
+      "covered_s_range": [
+        0.0,
+        561.526
+      ],
+      "primary_camera": "front",
+      "clips": [
+        {
+          "clip_idx": 0,
+          "stamp": "2026-11-15_15-26-47",
+          "relpath": "raw/by_date/2026-11-15/front/2026-11-15_15-26-47-front.mp4",
+          "start_run_t": -0.015573,
+          "end_run_t": 30.706627,
+          "clip_pts_start": 2.5205,
+          "clip_pts_end": 33.2427,
+          "files": {
+            "front": "raw/by_date/2026-11-15/front/2026-11-15_15-26-47-front.mp4",
+            "left_pillar": "raw/by_date/2026-11-15/left_pillar/2026-11-15_15-26-47-left_pillar.mp4",
+            "right_pillar": "raw/by_date/2026-11-15/right_pillar/2026-11-15_15-26-47-right_pillar.mp4",
+            "left_repeater": "raw/by_date/2026-11-15/left_repeater/2026-11-15_15-26-47-left_repeater.mp4",
+            "right_repeater": "raw/by_date/2026-11-15/right_repeater/2026-11-15_15-26-47-right_repeater.mp4",
+            "back": "raw/by_date/2026-11-15/back/2026-11-15_15-26-47-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0007,
+            "right_pillar": -0.018,
+            "left_repeater": 0.0007,
+            "right_repeater": -0.0195,
+            "back": -0.1031
+          }
+        }
+      ],
+      "join_gaps": [],
+      "se2_align": {
+        "dx": 1.0246,
+        "dy": 2.6579,
+        "dtheta_deg": 0.3124
+      },
+      "fusion_qa": {
+        "raw_jumps_fixed": 7,
+        "max_raw_jump_m": 9.431,
+        "cross_track_med_m": 0.2881,
+        "roll_alpha": 0.8985,
+        "ax_bias": 0.24,
+        "ay_bias": -0.07,
+        "imu_delay_frames": 3,
+        "cone_slam_locked": true
+      },
+      "cone_slam_qa": {
+        "pose_shift_rms_m": 1.002,
+        "pose_shift_max_m": 1.6279,
+        "yaw_corr_max_deg": 2.158,
+        "max_kinematic_step_err_m": 0.0134,
+        "observations_used": 128
+      }
+    }
+  ],
+  "cone_slam_qa": {
+    "status": "locked",
+    "runs_optimized": 12,
+    "cones_total": 40,
+    "cones_active": 40,
+    "observations_total": 1637,
+    "iterations": 4,
+    "heldout_reproj_before_m": 1.3034,
+    "heldout_reproj_after_m": 0.901,
+    "heldout_reproj_p90_before_m": 2.5395,
+    "heldout_reproj_p90_after_m": 1.7868,
+    "heldout_obs_count": 332,
+    "reproj_med_before_m": 1.1149,
+    "reproj_med_after_m": 0.5865,
+    "side_cam_lat_before_m": 0.5779,
+    "side_cam_lat_after_m": 0.1946,
+    "side_cam_obs_count": 222,
+    "cone_scatter_before_m": 0.9712,
+    "cone_scatter_after_m": 0.3452,
+    "cone_scatter_p90_before_m": 1.4479,
+    "cone_scatter_p90_after_m": 0.969,
+    "multi_run_cones": 40,
+    "pose_shift_rms_m": 1.0035,
+    "pose_shift_max_m": 2.8563,
+    "max_kinematic_step_err_m": 0.021,
+    "cross_track_med_m": 0.2708,
+    "finish_gate_snapped": true,
+    "finish_gate_cones": [
+      "C040",
+      "C039"
+    ],
+    "elapsed_s": 0.601,
+    "vision_refresh": "ok"
+  }
+}
