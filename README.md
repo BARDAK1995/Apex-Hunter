@@ -26,6 +26,13 @@ For Mastering autocross courses, learning getting better faster
 
 ![One frame of an exported video with the front camera above the two side cameras, and speed, steering, brake and acceleration on the overlay](docs/images/export_29k_master.jpg)
 
+## Example videos
+
+Two runs exported with Apex Hunter:
+
+- [BacktoSchool, Run 2](https://www.youtube.com/watch?v=IoMCqj_CAS0), the best run of that event (50.677 s)
+- [CrazyTaxiway, Run 8](https://www.youtube.com/watch?v=vtJYUAxhILo), the best run of that event (50.117 s)
+
 ## Included data
 
 The repository includes processed data from three autocross events. demo runs
