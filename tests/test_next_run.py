@@ -9,7 +9,7 @@ import copy
 import random
 import unittest
 
-from apexhunter.next_run import Trace, brief, located, with_plan
+from apexhunter.next_run import Trace, brief, located, race_day, with_plan
 from raceapp.analytics.ranking import rank_runs
 
 
@@ -456,6 +456,27 @@ class PlanOutcome(unittest.TestCase):
         self.assertAlmostEqual(middle["outcome"]["change_s"], 0.875)
         self.assertIsNone(self.brief(run_id="run_01")["outcome"])
 
+    def test_without_a_plan_the_fix_of_the_run_before_is_checked(self):
+        self.plans = []
+        outcome = self.brief()["outcome"]
+        # Only Run 1 was there to beat after Run 2, although Run 3 is faster now.
+        self.assertEqual((outcome["text"], outcome["after_run_id"], outcome["segment_ids"], outcome["target_label"]),
+                         (None, "run_02", ["S2"], "run_01"))
+        self.assertAlmostEqual(outcome["change_s"], -1.5)
+        self.assertAlmostEqual(outcome["to_target_s"], -0.625)
+        for rid in ("run_01", "run_02"):  # Nothing was there to compare with before Run 2.
+            self.assertIsNone(self.brief(run_id=rid)["outcome"])
+
+    def test_the_brief_names_the_segments_with_a_short_path(self):
+        self.docs["run_03"]["segments"][2]["off_course"] = True
+        self.assertEqual(self.brief()["short_sections"], ["S3"])
+        self.assertEqual(self.brief(run_id="run_02")["short_sections"], [])
+
+    def test_an_older_plan_is_not_checked_again(self):
+        self.plans = [p for p in self.plans if p["after_run_id"] == "run_01"]
+        self.assertEqual(self.brief(run_id="run_02")["outcome"]["text"], self.plans[0]["text"])
+        self.assertEqual((self.brief()["outcome"]["text"], self.brief()["outcome"]["after_run_id"]), (None, "run_02"))
+
     def test_the_time_is_that_of_the_saved_place(self):
         # The course is divided anew, so S2 also holds metres that the plan does not name.
         self.plans[0].update(start_m=30.0, end_m=45.0)
@@ -483,6 +504,46 @@ class PlanOutcome(unittest.TestCase):
                 outcome = self.brief()["outcome"]
                 self.assertEqual(outcome["text"], "after run_02")
                 self.assertIsNone(outcome["change_s"])
+
+
+class RaceDay(unittest.TestCase):
+    def setUp(self):
+        self.docs = {"run_01": drive("run_01", QUARTERS), "run_02": drive("run_02", QUARTERS, (50, 75, 8.0), (0, 25, 12.5)),
+                     "run_03": drive("run_03", QUARTERS)}
+        films = {"video_clips": [{**FILM, "relpath": "raw/A-front.mp4", "files": {}}]}
+        self.bundle = {
+            "runs": [result("run_02", "10:00", 10.125, **films), result("run_01", "09:00", 10.0, **films),
+                     result("run_03", "11:00", 9.0, excluded=True, **films)],
+            "segments": QUARTERS, "best_clean_run_id": "run_01",
+            "course": {"s_m": [float(s) for s in range(101)], "centerline_xy": [[s + 0.123, 0.0] for s in range(101)]}}
+
+    def test_every_run_has_the_brief_of_its_own_tab(self):
+        plans = [{"after_run_id": "run_01", "target_run_id": None, "start_m": 50.0, "end_m": 75.0, "segment_ids": ["S3"], "text": "Look up"}]
+        day = race_day(self.bundle, self.docs.__getitem__, plans)
+        self.assertEqual([r["id"] for r in day["runs"]], ["run_01", "run_02"])  # In the order of the day, without the excluded run.
+        self.assertEqual(set(day["briefs"]), {"run_01", "run_02"})
+        for rid, found in day["briefs"].items():
+            found["fix"].pop("speeds")
+            self.assertEqual(found, brief(self.bundle, self.docs.__getitem__, run_id=rid, plans=plans))
+
+    def test_a_cone_flag_leaves_without_its_file_name(self):
+        cue = {"cone_id": "C1", "camera": "back", "relpath": "raw/My folder/A-back.mp4", "pts_s": 5.0, "review": True}
+        self.bundle["runs"][0]["open_cones"] = ["C1"]
+        self.bundle["calibration"] = {"qa": {"rear_review": {"runs": {"run_02": [cue]}}}}
+        day = race_day(self.bundle, self.docs.__getitem__, [])
+        self.assertEqual(day["briefs"]["run_02"]["last"]["open_cones"], [{"cone_id": "C1", "s_m": None}])
+        self.assertEqual([r["open_cones"] for r in day["briefs"]["run_01"]["unsettled"]], [[{"cone_id": "C1", "s_m": None}]])
+        self.assertNotIn("My folder", str(day))
+
+    def test_the_speeds_begin_before_the_stretch_and_show_no_gap_as_a_speed(self):
+        self.docs["run_01"]["dist_series"]["is_gap"][40] = True
+        newest = race_day(self.bundle, self.docs.__getitem__, [])["briefs"]["run_02"]
+        speeds = newest["fix"]["speeds"]
+        self.assertEqual((newest["fix"]["segment_ids"], speeds["s_m"][0], speeds["s_m"][-1]), (["S3"], 30.0, 75.0))
+        self.assertEqual((speeds["last_mps"][19:22], speeds["target_mps"][19:22]), ([10.0, 8.0, 8.0], [10.0, 10.0, 10.0]))
+        self.assertEqual([s for s, v in zip(speeds["s_m"], speeds["target_mps"]) if v is None], [40.0])
+        first = race_day(self.bundle, self.docs.__getitem__, [])["briefs"]["run_01"]["fix"]
+        self.assertEqual((first["segment_ids"], first["speeds"]["s_m"][0]), (["S1"], 0.0))  # There is no course before the start.
 
 
 class SavedPlans(unittest.TestCase):

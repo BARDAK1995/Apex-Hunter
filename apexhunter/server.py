@@ -60,6 +60,7 @@ IGNORED_DIRS = {
 
 OVERRIDES = "configs/run_overrides.json"
 PLANS = "configs/next_run_plans.json"
+RACE_DAY_FORMAT = 1  # web/race_day.html reads this format.
 CONFIG_LOCK = threading.RLock()  # For the files that hold the driver's entries. Processing can hold an event's lock for minutes.
 UPLOAD_LOCK = threading.Lock()
 # How the reconstruction reads these entries. A file written by hand can hold a number as text.
@@ -165,12 +166,23 @@ def read_analysis(event_dir: Path) -> tuple[dict, list[dict]]:
     return bundle, recorded
 
 
-def next_run_brief(event_dir: Path, run_id: str | None = None) -> dict | None:
+def _with_plans(event_dir: Path) -> tuple[dict, Any, list[dict]]:
     bundle, recorded = read_analysis(event_dir)
     load = _run_loader(event_dir)
-    plans = next_run.located(_read_config(event_dir / PLANS).get("plans", []), bundle, recorded, load)
+    return bundle, load, next_run.located(_read_config(event_dir / PLANS).get("plans", []), bundle, recorded, load)
+
+
+def next_run_brief(event_dir: Path, run_id: str | None = None) -> dict | None:
+    bundle, load, plans = _with_plans(event_dir)
     brief = next_run.brief(bundle, load, run_id=run_id, plans=plans)
     return brief and {"generated_iso": bundle["generated_iso"], **brief}
+
+
+def race_day_copy(event_dir: Path) -> dict:
+    """One event for the race-day page, which runs outside this computer. It holds no picture and no coordinates of the place."""
+    bundle, load, plans = _with_plans(event_dir)
+    return {"race_day": RACE_DAY_FORMAT, "name": event_dir.name, "date": bundle["date"],
+            "generated_iso": bundle["generated_iso"], **next_run.race_day(bundle, load, plans)}
 
 
 def _recording_names(event_dir: Path) -> set[str]:
@@ -386,6 +398,8 @@ def build_offline_export_html(event_dir: Path) -> Path:
 
     # Inline CSS and bundle all ES module JS cleanly into one self-contained script
     js_order = [
+        "measure.js",
+        "brief.js",
         "store.js",
         "map_view.js",
         "telemetry_view.js",
@@ -462,6 +476,7 @@ ROUTES = {
         (EVENT + r"/bundle", "_get_bundle"),
         (EVENT + r"/runs/([^/]+)", "_get_run"),
         (EVENT + r"/next-run", "_get_next_run"),
+        (EVENT + r"/race-day", "_get_race_day"),
         (EVENT + r"/cone-thumb/([^/]+)", "_get_cone_thumb"),
         (EVENT + r"/export/([^/]+)", "_get_report"),
         (EVENT + r"/exports", "_get_films"),
@@ -758,6 +773,9 @@ class RaceAppRequestHandler(BaseHTTPRequestHandler):
             self.send_json(next_run_brief(event_dir, self.query.get("run")))
         except ValueError as exc:  # An unknown or excluded run.
             self.send_error_json(404, str(exc))
+
+    def _get_race_day(self, event: str) -> None:
+        self.send_json(race_day_copy(self._event(event)))
 
     def _put_plan(self, event: str) -> None:
         event_dir = self._event(event)

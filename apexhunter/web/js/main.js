@@ -15,7 +15,6 @@ import {
   getRunSummary,
   getSegments,
   inDoubt,
-  lapDelta,
   noRunReason,
   OPTIMAL_ID,
   runAdjustedTime,
@@ -35,6 +34,7 @@ import {
   toggleUnits,
   VIEWS,
 } from "./store.js";
+import { lapDelta } from "./measure.js";
 import { initMapView } from "./map_view.js";
 import { initTelemetryView } from "./telemetry_view.js";
 import { initGGView } from "./gg_view.js";

@@ -30,9 +30,6 @@ import {
   hasGap,
   isGapStep,
   isMetric,
-  M_TO_FT,
-  MPS_TO_KMH,
-  MPS_TO_MPH,
   OPTIMAL_ID,
   roomUnit,
   sampleAtDist,
@@ -42,6 +39,7 @@ import {
   speedUnit,
   state,
 } from "./store.js";
+import { M_TO_FT, MPS_TO_KMH, MPS_TO_MPH } from "./measure.js";
 
 let canvas, ctx;
 let rafId = 0;

@@ -1,7 +1,8 @@
 """What to do on the next run, from evidence the reconstruction already published.
 
-One pass to beat, one stretch to fix, one stretch to keep and a check of the
-previous plan. A stretch counts only when the sections beside it do not give the
+One pass to beat, one stretch to fix, one stretch to keep and a check of what the
+driver was to do after the pass before. That is the plan saved after it, or else its
+stretch to fix. A stretch counts only when the sections beside it do not give the
 time back, because copying a split that costs time later makes the lap slower.
 Distances are metres, speeds metres per second and times seconds.
 
@@ -12,6 +13,7 @@ Stations count from the start gate, so they change when a gate moves.
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from functools import lru_cache
 from statistics import median
 
@@ -24,6 +26,7 @@ SPEED_STEP_MPS = 0.7  # 1.5 mph.
 RATE_SPAN = 4  # Metres. One metre alone can hold a small step in the clock.
 BRAKE_STEP_M = 5.0
 PEDAL_DOWN = 0.5  # As in the reconstruction. The pedal channel is 0 or 1.
+CHART_LEAD_M = 20.0  # A speed chart starts this far before its stretch, so that the entry is in it.
 
 
 class Trace:
@@ -40,7 +43,8 @@ class Trace:
         self.clips = doc["cameras"]["clips"]
 
     def index(self, s_m: float) -> int:
-        return min(range(len(self.s)), key=lambda i: abs(self.s[i] - s_m))
+        after = bisect_left(self.s, s_m)
+        return min((i for i in (after - 1, after) if 0 <= i < len(self.s)), key=lambda i: abs(self.s[i] - s_m))
 
     def usable(self, sections: list[dict], start_m: float, end_m: float) -> bool:
         """Whether the evidence covers these sections and both ends of the stretch."""
@@ -238,6 +242,36 @@ def _flagged_sections(bundle: dict, row: dict, trace: Trace) -> list[str]:
     return [s["id"] for s in bundle["segments"] if s["id"] in places]
 
 
+def _field(passes: list[dict], row: dict) -> tuple[dict | None, list[dict], bool]:
+    """The pass to beat for `row`, the passes that would replace it if their open flags are cleared, and whether `row` leads."""
+    times = _race_times(passes)
+
+    def counts(r: dict) -> bool:
+        return r["id"] in times and not r.get("suspected_off_course")
+
+    def fastest(rows: list[dict]) -> dict | None:
+        return min(raw_order(rows), key=lambda r: times[r["id"]], default=None)
+
+    # A lap that a flag may still change is no target yet. Name it when settling its flag would make it one.
+    rivals = [r for r in passes if r is not row and counts(r)]
+    goal = fastest([r for r in rivals if not r["open_cones"]])
+    unsettled = [r for r in rivals if r["open_cones"] and fastest([goal, r] if goal else [r]) is r]
+    return goal, unsettled, goal is not None and counts(row) and fastest([goal, row]) is row
+
+
+def _asked(bundle: dict, passes: list[dict], load) -> dict | None:
+    """The stretch to fix after the newest of these passes, in the form of a plan without words.
+
+    It uses only these passes, with the entries of today. An entry that came later can
+    therefore name another stretch than the driver saw at that time.
+    """
+    row = passes[-1]
+    goal, _, _ = _field(passes, row)
+    fix = goal and _pick(bundle, load(row["id"]), load(goal["id"]), 1)
+    return fix and {"text": None, "after_run_id": row["id"], "target_run_id": goal["id"],
+                    **{key: fix[key] for key in ("start_m", "end_m", "segment_ids")}}
+
+
 def brief(bundle: dict, load_run, *, run_id: str | None = None, plans: list[dict] = ()) -> dict | None:
     """Build the brief for the newest pass, or for `run_id`.
 
@@ -264,35 +298,60 @@ def brief(bundle: dict, load_run, *, run_id: str | None = None, plans: list[dict
                 "official_time_s": r.get("official_time_s"), "cone_penalties": r.get("cone_penalties") or 0,
                 "open_cones": _cone_sightings(bundle, load(r["id"]), cones) if cones else []}
 
-    times = _race_times(passes)
-
-    def counts(r: dict) -> bool:
-        return r["id"] in times and not r.get("suspected_off_course")
-
-    def fastest(rows: list[dict]) -> dict | None:
-        return min(raw_order(rows), key=lambda r: times[r["id"]], default=None)
-
-    # A lap that a flag may still change is no target yet. Name it when settling its flag would make it one.
-    rivals = [r for r in passes if r is not row and counts(r)]
-    goal = fastest([r for r in rivals if not r["open_cones"]])
-    unsettled = [r for r in rivals if r["open_cones"] and fastest([goal, r] if goal else [r]) is r]
-    result = {"last": entry(row), "target": None, "leads": False,
+    goal, unsettled, leads = _field(passes, row)
+    result = {"last": entry(row), "target": None, "leads": leads,
               "unsettled": [entry(r) for r in unsettled],
-              "fix": None, "keep": None, "flagged_sections": _flagged_sections(bundle, row, last), "plan": None, "outcome": None}
-    order = {r["id"]: i for i, r in enumerate(passes)}
+              "fix": None, "keep": None, "flagged_sections": _flagged_sections(bundle, row, last),
+              "short_sections": [s["id"] for s in bundle["segments"] if last.sections.get(s["id"], {}).get("off_course")],
+              "plan": None, "outcome": None}
     result["plan"] = next((p for p in plans if p["after_run_id"] == row["id"]), None)
-    previous = [p for p in plans if order.get(p["after_run_id"], len(passes)) < order[row["id"]]]
-    if previous:
-        result["outcome"] = _outcome(bundle, max(previous, key=lambda p: order[p["after_run_id"]]), load, last)
+    before = passes[:passes.index(row)]
+    if before:
+        asked = next((p for p in plans if p["after_run_id"] == before[-1]["id"]), None) or _asked(bundle, before, load)
+        result["outcome"] = asked and _outcome(bundle, asked, load, last)
     if goal is None:
         return result
 
     result["target"] = entry(goal)
-    result["leads"] = counts(row) and fastest([goal, row]) is row
     other = load(goal["id"])
     result["fix"] = _pick(bundle, last, other, 1)
     result["keep"] = _pick(bundle, last, other, -1, without=result["flagged_sections"])
     return result
+
+
+def _speeds(stretch: dict, last: Trace, other: Trace) -> dict:
+    """Both speeds over a stretch and its approach, for a chart. A station without evidence is None."""
+    rows = range(last.index(stretch["start_m"] - CHART_LEAD_M), last.index(stretch["end_m"]) + 1)
+
+    def speed(trace: Trace, i: int) -> float | None:
+        return None if trace.gap[i] or not math.isfinite(trace.v[i]) else trace.v[i]
+
+    return {"s_m": [last.s[i] for i in rows],
+            "last_mps": [speed(last, i) for i in rows], "target_mps": [speed(other, i) for i in rows]}
+
+
+def race_day(bundle: dict, load_run, plans: list[dict]) -> dict:
+    """What the race-day page shows of one event. It has the brief of every pass and the names and times that the words need."""
+    load_run = lru_cache(maxsize=None)(load_run)
+    rows = sorted((r for r in bundle["runs"] if not r.get("excluded")), key=lambda r: r["start_wall_iso"])
+    briefs = {}
+    for row in rows:
+        found = briefs[row["id"]] = brief(bundle, load_run, run_id=row["id"], plans=plans)
+        for flagged in (found["last"], *found["unsettled"]):  # The page has no clips, so it needs no file names.
+            flagged["open_cones"] = [{key: cue[key] for key in ("cone_id", "s_m")} for cue in flagged["open_cones"]]
+        if found["fix"]:
+            found["fix"]["speeds"] = _speeds(found["fix"], *(Trace(load_run(found[r]["run_id"])) for r in ("last", "target")))
+    return {
+        "best_clean_run_id": bundle["best_clean_run_id"],
+        "course": {"s_m": bundle["course"]["s_m"],
+                   "centerline_xy": [[round(v, 2) for v in point] for point in bundle["course"]["centerline_xy"]]},
+        "segments": [{key: s[key] for key in ("id", "name", "start_m", "end_m")} for s in bundle["segments"]],
+        "runs": [{**{key: r[key] for key in ("id", "label", "recording_key", "telemetry_time_s", "official_time_s",
+                                            "cone_penalties", "dnf", "is_partial", "suspected_off_course", "open_cones")},
+                  "video_clips": [{key: c[key] for key in ("stamp", "clip_pts_start", "clip_pts_end")} for c in r["video_clips"]]}
+                 for r in rows],
+        "briefs": briefs,
+    }
 
 
 def _run_of(key: str | None, recorded: list[dict]) -> str | None:

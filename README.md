@@ -4,7 +4,7 @@ Apex Hunter is a local Python app with a browser interface that analyses autocro
 
 For Mastering autocross courses, learning getting better faster
 
-![The Next run tab after Run 11 at CrazyTaxiway, with the run to beat, the stretch to fix, what to keep and the plan for the next run](docs/images/next_run.jpg)
+![The Next run tab after Run 11 at CrazyTaxiway, with the result of the last fix, the stretch to fix, what to keep, the run to beat and the plan for the next run](docs/images/next_run.jpg)
 
 After each run, the **Next run** tab answers five questions from the recordings.
 
@@ -14,7 +14,7 @@ After each run, the **Next run** tab answers five questions from the recordings.
 4. What will I do on the next run?
 5. Did my last plan work?
 
-Everything runs on your own computer. Your recordings, results and plans stay there.
+Everything runs on your own computer. Your recordings, results and plans stay there. The optional [race-day page](WORKFLOW.md#the-race-day-page) is the one exception, and it gets only what you copy to it.
 
 ## What it does
 
@@ -32,6 +32,7 @@ Everything runs on your own computer. Your recordings, results and plans stay th
 - The session trends track the measured load, the steering response and an estimate of power from heat to heat. A new heat starts after a break of 40 min.
 - It exports an MP4 video with a telemetry overlay. The layouts are three cameras, four cameras, front camera only, and two runs side by side. The largest size is 2896 x 1628 pixels at 36 frames per second, or 2896 x 1946 pixels for the four-camera layout.
 - It exports an offline HTML report of an event.
+- It copies an event for the [race-day page](WORKFLOW.md#the-race-day-page), which shows the **Next run** tab in large type on a phone and keeps your plan.
 
 ![The Apex Hunter main view at CrazyTaxiway, comparing Run 11 with the best run, Run 8, with the course map, the front camera video with overlay, the telemetry traces and a G-G diagram](docs/images/cockpit_overview.jpg)
 

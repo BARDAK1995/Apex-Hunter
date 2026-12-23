@@ -33,7 +33,38 @@ Then use the **Next run** tab.
 1. It shows the newest run by default.
 2. Settle flagged cones. The app never applies a penalty by itself. When the rear camera suggests a hit, watch the linked clip and press the number of cones that you hit, or **None**. For more than five, use the run table in **Paddock**.
 3. Press **Watch it** on the stretch to fix. The two runs play side by side from the entry of that stretch.
-4. Write the one thing that you will change and save it. After the next run the tab shows whether that stretch became faster.
+4. Write the one thing that you will change and save it. After the next run the tab shows whether that stretch became faster. Without a plan it checks the stretch that the run before had to fix.
+
+## The race-day page
+
+The race-day page shows the **Next run** tab in large type on a phone, away from the computer. It is a web page that runs as an artifact in Claude, so you need a Claude account. The computer still processes the clips, and the page shows the results in the same words.
+
+![The race-day page on a phone after Run 11 at CrazyTaxiway, with the stretch to fix on the course map and both speeds along it](docs/images/race_day.jpg)
+
+Set it up once. Ask Claude Code to publish `apexhunter/web/race_day.html` as the `index.html` of an artifact, together with `js/brief.js` and `js/measure.js`, and to declare the `db` capability for it. A new artifact is private to your account.
+
+After each run:
+
+1. Press **Copy for race day** in the **Next run** tab. The browser copies only when the app is open as `localhost` or `127.0.0.1`.
+2. Open the page on the same computer and paste.
+3. The phone shows the new run by itself while the page is open there. While you write a plan or look at another run, the page stays there and offers a button for the new run.
+
+Slide over the speed chart to read both speeds at any place of the stretch.
+
+A plan that you write on the page stays on the page, because the page cannot reach your computer. A plan from the app comes along with the copy, and the page shows the later one of the two. Settle cones and enter official times in the app and copy again, because they change the ranking.
+
+The page says so when the phone is offline. A weak connection can go unnoticed, so compare the number of runs under the time with the runs that you drove.
+
+One event holds about 30 runs, because Claude stores at most 256 KiB for it.
+
+The copy goes to your Claude account when you paste it. It holds:
+
+- the name and the date of the event, and the times when its clips were recorded,
+- the times, official times, cones, cone flags and DNF marks of the runs,
+- the course line in metres, the segments and the speeds around the stretch to fix,
+- your plans from the app.
+
+It holds no video, no file or folder names of clips, and no latitude or longitude.
 
 ## Compare two runs
 

@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
 
-from apexhunter.server import WEB_DIR, start_background_server
+from apexhunter.server import WEB_DIR, race_day_copy, start_background_server
 from raceapp.pipeline import get_event_lock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -448,6 +448,19 @@ class NextRun(Dashboard):
                          ("run_01", "Run 1", self.TEXT, self.SECTIONS))
         change = self.split("run_02", self.SECTIONS) - self.split("run_01", self.SECTIONS)
         self.assertAlmostEqual(outcome["change_s"], change, delta=0.001)
+
+    def test_the_copy_for_the_race_day_page_holds_the_same_brief(self):
+        self.ok("PUT", self.at("next-run"), self.plan())
+        copy = self.ok("GET", self.at("race-day"))
+        self.assertEqual((copy["race_day"], copy["name"], copy["generated_iso"]), (1, self.event, self.bundle["generated_iso"]))
+        newest = copy["briefs"]["run_02"]
+        newest["fix"].pop("speeds")
+        self.assertEqual({"generated_iso": copy["generated_iso"], **newest}, self.ok("GET", self.at("next-run")))
+
+    def test_every_demo_event_fits_into_one_document_of_the_page(self):
+        for name in (CRAZY_TAXIWAY, "BacktoSchool", "Salem TestnTune"):
+            with self.subTest(name):
+                self.assertLess(len(json.dumps(race_day_copy(ROOT / name), separators=(",", ":"))), 200_000)  # Claude takes 256 KiB.
 
     def test_a_plan_is_saved_while_the_event_is_processing(self):
         with get_event_lock(self.folder):

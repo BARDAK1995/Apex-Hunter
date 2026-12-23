@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Race day</title>
+<meta name="claude:search" content="A page for the time between two autocross runs. It names the one stretch to fix with a course map and a speed chart, the run to beat, what to keep, and it stores the driver's plan. Events come in by pasting a copy from the Apex Hunter app. Asphalt, cone orange and white, large type for a phone in the sun. Also called a pit board, debrief or driver coach.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap">
+<style>
+/* An autocross cone on asphalt. The orange field holds the one thing to change on the next run. */
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#ffffff, #101112);
+  --ink: light-dark(#17191b, #f1f0ec);
+  --dim: light-dark(#50555a, #adb1b5);
+  --line: light-dark(#d5d7d9, #383b3e);
+  --field: light-dark(#ffffff, #1c1e20);
+  --tar: #1c1e20;
+  --cone: #f2611a;
+  --on-cone: #141414;
+  --title: "Barlow Condensed", "Arial Narrow", "Roboto Condensed", sans-serif;
+}
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 500 17px/1.45 Barlow, "Segoe UI", system-ui, sans-serif; overflow-x: clip; font-variant-numeric: tabular-nums; }
+[hidden] { display: none !important; }
+h1, h2, h3, p { margin: 0; }
+h1, h2, h3 { font-family: var(--title); font-weight: 700; line-height: 1.05; overflow-wrap: anywhere; text-wrap: balance; }
+h1 { font-size: clamp(34px, 6vw, 48px); }
+h2 { font-size: clamp(40px, 7.5vw, 68px); line-height: 0.98; }
+h3 { font-size: clamp(28px, 4vw, 36px); }
+.band { padding: 26px max(5vw, 16px, calc((100vw - 1240px) / 2)); }
+.tag { font-weight: 600; }
+.lines { display: grid; gap: 4px; margin-top: 10px; max-width: 62ch; }
+button, select, textarea { font: inherit; color: inherit; border-radius: 4px; }
+button, select { min-height: 44px; }
+button { padding: 8px 18px; border: 2px solid currentColor; background: none; font-weight: 600; cursor: pointer; }
+button.main { background: var(--ink); border-color: var(--ink); color: var(--ground); }
+button:disabled { opacity: 0.5; cursor: default; }
+:focus-visible { outline: 3px solid var(--cone); outline-offset: 2px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; }
+
+#top { background: var(--tar); color: #f4f3f0; padding-top: 14px; }
+#top .bar { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+#top select { flex: 0 1 auto; max-width: 100%; padding: 6px 10px; background: #2c2f32; border: 1px solid #565b60; font-size: 17px; font-weight: 600; text-overflow: ellipsis; }
+#top option { color: #f4f3f0; background: #2c2f32; }
+#top button { border: 1px solid #565b60; padding: 6px 14px; }
+#top .dim { color: #b9bdc1; }
+#link:not(:empty) { margin-top: 12px; }
+#link { font-weight: 600; }
+#link button { margin-left: 10px; }
+#newer { position: sticky; top: 0; z-index: 1; background: var(--tar); }
+#newer button { display: block; width: 100%; border: 0; border-bottom: 2px solid var(--tar); border-radius: 0; background: #f4f3f0; color: var(--tar); }
+#newer :focus-visible { outline-offset: -5px; }
+#outcome:not(:empty) { margin-top: 18px; padding-top: 14px; border-top: 1px solid #46494d; }
+#outcome strong { display: block; font: 700 25px/1.12 var(--title); text-wrap: balance; }
+
+/* The white collar of a cone closes the orange field. */
+#fix { background: linear-gradient(to top, var(--cone) 14px, #fff 14px 30px, var(--cone) 30px); color: var(--on-cone); padding-bottom: 54px; }
+#fix :focus-visible { outline-color: var(--on-cone); }
+#fix .measure { font: 700 clamp(26px, 4vw, 34px)/1.1 var(--title); margin-top: 8px; }
+#map { height: clamp(140px, calc(var(--course-ratio, 0.5) * (100vw - 104px) + 72px), 520px); margin-top: 14px; }
+#map svg, #chart svg { display: block; width: 100%; height: 100%; }
+#map path { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+#map .nr-course { stroke: var(--on-cone); stroke-width: 2; }
+#map .nr-line-fix { stroke: var(--on-cone); stroke-width: 13; }
+#map .nr-line-keep { stroke: #fff; stroke-width: 9; }
+#map .nr-arrow { fill: var(--on-cone); stroke: var(--cone); stroke-width: 1.5; }
+#map .nr-gate { fill: var(--cone); stroke: var(--on-cone); stroke-width: 3; }
+#map text { font: 700 19px var(--title); text-anchor: middle; fill: var(--on-cone); stroke: var(--cone); stroke-width: 5px; paint-order: stroke; }
+#map .nr-label-fix, #map .nr-label-keep { font-size: 24px; }
+#speed { margin-top: 20px; }
+#speed .key { display: flex; flex-wrap: wrap; gap: 2px 20px; }
+#speed .key .place { flex-basis: 100%; font-weight: 600; }
+#speed .key b { font: 700 24px/1.2 var(--title); }
+#speed .key i { display: inline-block; width: 24px; height: 5px; margin-right: 8px; vertical-align: 5px; background: var(--on-cone); }
+#speed .key .you i { background: #fff; }
+#chart { height: 190px; margin-top: 6px; touch-action: pan-y; cursor: crosshair; }
+#chart text { font: 600 14px Barlow, "Segoe UI", sans-serif; fill: var(--on-cone); }
+#chart .grid { stroke: rgb(20 20 20 / 0.28); }
+#chart .edge { stroke: rgb(20 20 20 / 0.55); }
+#chart .them { fill: none; stroke: var(--on-cone); stroke-width: 3.5; stroke-linejoin: round; }
+#chart .you { fill: none; stroke: #fff; stroke-width: 3.5; stroke-linejoin: round; }
+#chart .at { stroke: var(--on-cone); stroke-width: 1.5; }
+#chart circle { stroke: var(--on-cone); stroke-width: 2; }
+
+#plan textarea { display: block; width: 100%; margin-top: 12px; padding: 12px 14px; background: var(--field); border: 2px solid var(--ink); font-size: 20px; line-height: 1.35; resize: vertical; }
+#plan blockquote { margin: 8px 0 0; font: 700 clamp(28px, 4.5vw, 40px)/1.1 var(--title); overflow-wrap: anywhere; }
+#pair { display: grid; gap: 30px; border-top: 1px solid var(--line); }
+#pair h3 { margin-top: 2px; }
+.check { max-width: 62ch; margin-top: 14px; padding: 12px 14px; border: 2px dashed var(--cone); }
+#fix .check { border-color: var(--on-cone); }
+
+#runs, #data { border-top: 1px solid var(--line); }
+#runs ol { list-style: none; margin: 14px 0 0; padding: 0; }
+#runs button { display: grid; grid-template-columns: 4em 4.2em minmax(0, 1fr) 4.8em; align-items: center; gap: 0 10px; width: 100%; padding: 8px; border: 0; border-top: 1px solid var(--line); border-radius: 0; text-align: left; }
+#runs button[aria-current] { background: var(--ink); color: var(--ground); }
+#runs .gap { display: block; height: 12px; background: var(--cone); }
+#runs .gap.over { mask-image: linear-gradient(to right, #000 70%, transparent); }
+#runs .time { font: 700 23px/1 var(--title); }
+#runs .by { text-align: right; }
+#runs small { grid-column: 2 / -1; font-size: 15px; font-weight: 500; }
+#runs small:empty { display: none; }
+#paste { display: block; width: 100%; height: 56px; margin-top: 12px; padding: 14px; background: var(--field); border: 2px dashed var(--dim); resize: none; }
+#said, #planSaid { margin-top: 10px; font-weight: 600; }
+#said:empty, #planSaid:empty { display: none; }
+.dim { color: var(--dim); }
+
+@media (min-width: 860px) {
+  #fix { display: grid; grid-template: "text map" "lines map" "speed map" 1fr / minmax(0, 1fr) minmax(0, 1fr); gap: 0 48px; }
+  #fix.flat { grid-template: "text speed" "lines speed" 1fr "map map" / minmax(0, 1fr) minmax(0, 1fr); }
+  #fixText { grid-area: text; }
+  #fixLines { grid-area: lines; }
+  #speed { grid-area: speed; align-self: end; }
+  #map { grid-area: map; height: clamp(180px, calc(var(--course-ratio, 0.5) * (min(90vw, 1240px) - 72px) + 72px), 560px); margin: 0; align-self: center; }
+  .flat #map { margin-top: 20px; }
+  .flat #chart { height: 230px; }
+  #pair { grid-template-columns: 1fr 1fr; gap: 48px; }
+  #data { display: grid; grid-template-columns: 1fr 1fr; gap: 0 48px; }
+}
+</style>
+</head>
+<body>
+<header id="top" class="band">
+  <div class="bar" id="bar" hidden>
+    <select id="event" aria-label="Event"></select>
+    <button id="units" type="button" aria-label="Change the units">mph</button>
+  </div>
+  <h1 id="title" tabindex="-1">Race day</h1>
+  <p id="note" class="dim"></p>
+  <div id="link" role="status">Loading your events.</div>
+  <div id="outcome"></div>
+</header>
+<div id="newer" role="status"></div>
+<main id="day" hidden>
+  <section id="fix" class="band" aria-label="What to change">
+    <div id="fixText"></div>
+    <div id="map" role="img"></div>
+    <div id="fixLines"></div>
+    <div id="speed">
+      <div class="key" id="key" aria-live="polite"></div>
+      <div id="chart" tabindex="0" role="slider" aria-label="Place on the speed chart"></div>
+    </div>
+  </section>
+  <section id="plan" class="band"><div id="planCard"></div><p id="planSaid" role="status"></p></section>
+  <section id="pair" class="band"><div id="keep"></div><div id="beat"></div></section>
+  <section id="runs" class="band"></section>
+</main>
+<section id="data" class="band">
+  <div>
+    <h3>Bring in your runs</h3>
+    <p class="lines">In Apex Hunter, open the Next run tab and select Copy for race day. Then paste here. The other devices on which this page is open show the new run by themselves.</p>
+  </div>
+  <div>
+    <textarea id="paste" aria-label="Paste the copy from Apex Hunter" placeholder="Paste here"></textarea>
+    <p id="said" role="status"></p>
+    <div class="row" id="removal"></div>
+  </div>
+</section>
+<script type="module">
+import { courseRatio, drawCourse, marked, wording } from "./js/brief.js";
+import { lapDelta, sameRecording, speedIn } from "./js/measure.js";
+
+const FORMAT = 1; // RACE_DAY_FORMAT in apexhunter/server.py.
+const $ = (id) => document.getElementById(id);
+const esc = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const paragraphs = (lines) => `<div class="lines">${lines.map((line) => `<p>${esc(line)}</p>`).join("")}</div>`;
+
+const storage = Promise.resolve(window.claude?.use("db")).catch(() => null); // Null where the page has no storage.
+let events = new Map(); // Document ID -> the copy of one event.
+let plans = new Map(); // Document ID -> one plan that was written on this page.
+let plansKnown = false; // Whether the storage has confirmed the plans once.
+const link = { events: "waiting", plans: "waiting" }; // What each listener gave last, which is "waiting", "old", "current", "ended" or "none".
+let linkEnd = ""; // Why a listener ended.
+let late = false;
+let drafts = parsed(remembered("drafts")) || []; // Words that are not saved yet, as {event, recording_key, place, text, open}. The driver writes the open one now.
+let shown = null; // The run that the driver selected, as {event, recording_key}, or null to follow the newest one.
+let metric = remembered("units") === "metric";
+let removing = null; // The document ID of the event that the driver was asked about.
+let cursor = null; // A place on the speed chart of one stretch, as {fix, i}.
+let lastWrite = Promise.resolve();
+
+function remembered(key) {
+  try { return localStorage.getItem(`raceday_${key}`); } catch { return null; }
+}
+function remember(key, value) {
+  try { localStorage.setItem(`raceday_${key}`, value); } catch { /* The next visit starts with the default. */ }
+}
+
+// ---------- What is on the screen ----------
+/** The newest first. Two events of one day follow the time of their processing. */
+function byDate() {
+  const when = ({ date, generated_iso }) => `${date} ${generated_iso}`;
+  return [...events].sort(([, a], [, b]) => (when(a) < when(b) ? 1 : -1));
+}
+
+function newestEvent() {
+  return byDate()[0]?.[0] ?? null;
+}
+
+function newestRun(id) {
+  return events.get(id)?.runs.at(-1);
+}
+
+/** The latest words for the run after this one. They come from this page or from the app. */
+function planAfter(event, run, words) {
+  const own = [...plans.values()].filter((p) => p.event === event.name && sameRecording({ recording_key: p.after }, [run]));
+  const app = event.briefs[run.id].plan;
+  if (app) own.push({ text: app.text, saved_at: app.saved_at, place: app.segment_ids.length ? words.stretchName(app) : "" });
+  const latest = own.sort((a, b) => Date.parse(b.saved_at) - Date.parse(a.saved_at))[0];
+  return latest?.text ? latest : null;
+}
+
+function draftOf(id, run) {
+  return drafts.find((d) => d.event === id && sameRecording(d, [run]));
+}
+
+/** The run that the driver selected, or else the run of the plan that they write now, or else the newest one. */
+function current() {
+  const held = [shown, drafts.find((d) => d.open)].find((at) => events.has(at?.event));
+  const id = held?.event ?? newestEvent();
+  const event = events.get(id);
+  if (!event?.runs.length) return { id, event };
+  const run = (held?.recording_key && sameRecording(held, event.runs)) || newestRun(id);
+  return { id, event, run, brief: event.briefs[run.id], words: wording(event, metric), draft: draftOf(id, run) };
+}
+
+/** Replace the content only when it changed, so that a field keeps its cursor. The focus goes to the control that takes the place of the old one. */
+const contents = new Map();
+function put(id, html) {
+  if (contents.get(id) === html) return;
+  const box = $(id);
+  const held = box.contains(document.activeElement) && box !== document.activeElement && document.activeElement.dataset;
+  contents.set(id, html);
+  box.innerHTML = html;
+  if (held) {
+    const controls = [...box.querySelectorAll("button, textarea")];
+    (controls.find((c) => c.dataset.act === held.act && c.dataset.run === held.run) || controls[0] || $("title")).focus({ preventScroll: true });
+  }
+}
+
+function day(iso) {
+  return new Date(iso).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+function render() {
+  const { id, event, run, brief, words, draft } = current();
+  $("bar").hidden = !events.size;
+  $("day").hidden = !run;
+  put("event", byDate().map(([key, e]) => `<option value="${esc(key)}">${esc(e.name)}</option>`).join(""));
+  if (event) $("event").value = id;
+  $("units").textContent = metric ? "km/h" : "mph";
+  put("link", linkHtml());
+  renderRemoval(id, event);
+  const [today, newest] = [newestEvent(), newestRun(newestEvent())];
+  put("newer", !newest || run === newest ? "" : `<button type="button" data-act="newest">Show ${esc(id === today ? newest.label : `${events.get(today).name}, ${newest.label}`)}</button>`);
+  if (!run) {
+    put("outcome", "");
+    $("title").textContent = event ? event.name : "Race day";
+    $("note").textContent = event ? "This event has no run that counts yet." : link.events === "current" ? "There is no event yet." : "";
+    return;
+  }
+
+  const { title, note } = words.head(brief);
+  $("title").textContent = title;
+  $("note").textContent = [note, `${event.runs.length} ${event.runs.length === 1 ? "run" : "runs"}, processed ${day(event.generated_iso)}.`].join(" ");
+  put("outcome", outcomeHtml(event, run, brief, words));
+
+  const lead = brief.target ? words.stretch(brief, "fix") : words.beat(brief);
+  put("fixText", `<p class="tag">${esc(lead.tag)}</p><h2>${esc(lead.call)}</h2>${lead.measure && `<p class="measure">${esc(lead.measure)}</p>`}`);
+  put("fixLines", paragraphs(lead.lines) + (brief.target ? "" : checksHtml(brief, words)));
+  renderPlan(event, run, brief, words, draft);
+  $("pair").hidden = !brief.target;
+  if (brief.target) {
+    put("keep", cardHtml(words.stretch(brief, "keep")));
+    put("beat", cardHtml(words.beat(brief)) + checksHtml(brief, words));
+  } else {
+    put("keep", "");
+    put("beat", "");
+  }
+  renderRuns(id, event, run, brief, words);
+  draw();
+}
+
+function cardHtml({ tag, call, measure, lines }) {
+  return `<p class="tag dim">${esc(tag)}</p><h3>${esc([call, measure].filter(Boolean).join(" "))}</h3>${paragraphs(lines)}`;
+}
+
+function checksHtml(brief, words) {
+  return words.checks(brief).map(({ text, cones }) => `<div class="check"><p>${esc(text)}</p><p>${esc(cones.join(", "))}. Settle this in Apex Hunter, because the cone count changes the ranking.</p></div>`).join("");
+}
+
+/** The plan for this run and what the copy measured for it. The copy may have measured another stretch than the plan names. */
+function outcomeHtml(event, run, brief, words) {
+  const before = event.runs[event.runs.indexOf(run) - 1];
+  const plan = before && planAfter(event, before, words);
+  const { outcome } = brief;
+  const measured = outcome?.segment_ids.length ? words.stretchName(outcome) : "";
+  const planned = plan?.place === measured;
+  const found = outcome && words.outcome({ ...outcome, text: planned ? plan.text : null });
+  const { tag, call, lines } = plan && !(planned && found)
+    ? { tag: `Last plan${plan.place && ` for ${plan.place}`}`, call: `“${plan.text}”`, lines: found ? [found.call, ...found.lines] : [] }
+    : found || {};
+  return tag ? `<p class="tag dim">${esc(tag)}</p><strong>${esc(call)}</strong>${paragraphs(lines)}` : "";
+}
+
+/** What the driver must know about the connection. It is empty while the page is up to date. */
+function linkHtml() {
+  const states = Object.values(link);
+  if (states.includes("none")) return "This page keeps its events in a Claude artifact. Sign in to Claude to see them.";
+  if (states.includes("ended")) return `The page is no longer up to date. ${esc(linkEnd)} <button type="button" data-act="connect">Connect again</button>`;
+  if (states.includes("waiting")) return late ? "The connection is slow. Not everything is here yet." : "Loading your events.";
+  return !navigator.onLine || states.includes("old") ? "There is no connection now, so a newer run or plan may be missing." : "";
+}
+
+function renderPlan(event, run, brief, words, draft) {
+  const plan = planAfter(event, run, words);
+  if (!plan && !draft && !plansKnown) { // A new plan could replace one that another device saved.
+    put("planCard", `<p>Your plans are not here yet.</p>`);
+    return;
+  }
+  if (plan && !draft) {
+    put("planCard", `<p class="tag dim">Plan${plan.place && ` for ${esc(plan.place)}`}</p><blockquote>${esc(plan.text)}</blockquote>
+      <div class="row"><button type="button" data-act="change">Change</button><button type="button" data-act="clear">Clear</button></div>`);
+    return;
+  }
+  const place = draft ? draft.place : brief.fix ? words.stretchName(brief.fix) : "";
+  put("planCard", `<form id="planForm" data-run="${esc(run.recording_key)}"><label for="planText"><h3>Plan for ${esc(place || "the next run")}</h3></label>
+    <textarea id="planText" rows="2" maxlength="240"></textarea>
+    <div class="row"><button class="main">Save plan</button></div></form>`);
+  const text = draft?.text ?? (brief.fix ? words.action(brief.fix) : "");
+  if ($("planText").value !== text) $("planText").value = text;
+}
+
+/** Every run with its distance to the run to beat. A run that does not count can be far behind, so its bar may fade out. */
+function renderRuns(id, event, run, brief, words) {
+  const goal = event.runs.find((r) => r.id === (brief.leads ? brief.last : brief.target)?.run_id);
+  const rows = event.runs.map((r) => {
+    const lap = goal && r !== goal ? lapDelta(r, goal) : null;
+    const counts = !r.suspected_off_course && !r.is_partial && !r.cone_penalties;
+    const official = [r, goal].some((x) => x?.official_time_s != null);
+    return { r, gap: lap?.delta_s, counts, recorded: lap?.clock === "Recorded times" && official };
+  }).reverse();
+  const widest = Math.max(0.001, ...rows.filter((x) => x.counts && x.gap > 0).map((x) => x.gap));
+  put("runs", `<h3>Runs</h3><ol>${rows.map(({ r, gap, recorded }) => {
+    const time = r.dnf ? null : r.official_time_s ?? (r.is_partial ? null : r.telemetry_time_s);
+    const draft = draftOf(id, r);
+    const notes = [
+      r === goal && (r.open_cones.length ? "It leads if no cone was hit." : "The run to beat."),
+      r.dnf && "Did not finish.", !r.dnf && r.is_partial && "The recording is not complete.",
+      r.cone_penalties > 0 && `${r.cone_penalties} ${r.cone_penalties === 1 ? "cone" : "cones"} hit.`,
+      r.open_cones.length > 0 && "The cone check is open.",
+      r.suspected_off_course && "One segment has a much shorter path.",
+      recorded && "The gap is in recorded time.",
+      draft && draft.text !== planAfter(event, r, words)?.text && "It has words that are not saved.",
+    ].filter(Boolean).join(" ");
+    return `<li><button type="button" data-act="run" data-run="${esc(r.recording_key)}"${r === run ? " aria-current=\"true\"" : ""}>
+      <span>${esc(r.label)}</span> <span class="time">${time === null ? "" : time.toFixed(3)}</span>
+      <span><span class="gap${gap > widest ? " over" : ""}" style="width:${gap > 0 ? Math.max(1, Math.min(100, 100 * gap / widest)).toFixed(1) : 0}%"></span></span>
+      <span class="by">${gap === undefined ? "" : `${gap < 0 ? "−" : "+"}${Math.abs(gap).toFixed(3)} s`}</span>
+      <small>${esc(notes)}</small></button></li>`;
+  }).join("")}</ol>`);
+}
+
+function renderRemoval(id, event) {
+  put("removal", !event || !plansKnown ? "" : removing === id
+    ? `<span>Remove ${esc(event.name)} and its plans from this page?</span><button type="button" data-act="stay">Keep it</button><button type="button" data-act="remove">Remove it</button>`
+    : `<button type="button" data-act="ask">Remove ${esc(event.name)}</button>`);
+}
+
+// ---------- Drawings ----------
+function draw() {
+  const { event, brief, words } = current();
+  if (!brief) return;
+  const map = $("map");
+  const stretches = marked(brief);
+  const ratio = courseRatio(event.course);
+  $("fix").classList.toggle("flat", ratio < 0.5);
+  map.style.setProperty("--course-ratio", ratio);
+  map.setAttribute("aria-label", ["Course map.", ...stretches.map((s) => `${s.name} is ${words.stretchName(s)}.`)].join(" "));
+  if (map.clientWidth) map.innerHTML = drawCourse(event.course, stretches, map.clientWidth, map.clientHeight);
+  $("speed").hidden = !brief.fix;
+  if (brief.fix) drawSpeeds(event, brief, words);
+}
+
+function drawSpeeds(event, { fix, last, target }, words) {
+  const { s_m: at, last_mps: you, target_mps: them } = fix.speeds;
+  const box = $("chart");
+  const [W, H] = [box.clientWidth, box.clientHeight];
+  if (!W) return;
+  const factor = Number(speedIn(metric, 1000, 6)) / 1000;
+  const values = [...you, ...them].filter((v) => v !== null).map((v) => v * factor);
+  const step = metric ? 20 : 10;
+  const low = Math.floor((Math.min(...values) - 1) / step) * step;
+  const high = Math.ceil((Math.max(...values) + 1) / step) * step;
+  const [left, right, top, bottom] = [34, 8, 8, 30];
+  const x = (s) => left + (s - at[0]) / (at.at(-1) - at[0]) * (W - left - right);
+  const y = (v) => H - bottom - (v * factor - low) / (high - low) * (H - top - bottom);
+  const line = (speeds) => speeds.map((v, i) => (v === null ? "" : `${i && speeds[i - 1] !== null ? "L" : "M"}${x(at[i]).toFixed(1)} ${y(v).toFixed(1)}`)).join("");
+
+  const ticks = Array.from({ length: (high - low) / step + 1 }, (_, i) => low + i * step);
+  const parts = event.segments.filter((s) => fix.segment_ids.includes(s.id));
+  const names = parts.map((s) => {
+    const [from, to] = [x(s.start_m), x(Math.min(s.end_m, at.at(-1)))];
+    const name = words.nameOf(s);
+    return `<line class="edge" x1="${from.toFixed(1)}" x2="${from.toFixed(1)}" y1="${top}" y2="${H - bottom + 6}"/>
+      ${name.length * 7.4 < to - from ? `<text x="${((from + to) / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle">${esc(name)}</text>` : ""}`;
+  });
+
+  const i = chartPlace(fix);
+  const dot = (v, fill) => (v === null ? "" : `<circle cx="${x(at[i]).toFixed(1)}" cy="${y(v).toFixed(1)}" r="6" fill="${fill}"/>`);
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" aria-hidden="true">
+    ${ticks.map((v) => `<line class="grid" x1="${left}" x2="${W - right}" y1="${y(v / factor).toFixed(1)}" y2="${y(v / factor).toFixed(1)}"/><text x="${left - 6}" y="${(y(v / factor) + 5).toFixed(1)}" text-anchor="end">${v}</text>`).join("")}
+    ${names.join("")}
+    <path class="them" d="${line(them)}"/><path class="you" d="${line(you)}"/>
+    <line class="at" x1="${x(at[i]).toFixed(1)}" x2="${x(at[i]).toFixed(1)}" y1="${top}" y2="${H - bottom}"/>
+    ${dot(them[i], "var(--on-cone)")}${dot(you[i], "#fff")}
+  </svg>`;
+  const unit = metric ? "km/h" : "mph";
+  const read = (v) => (v === null ? "no data" : `${speedIn(metric, v)} ${unit}`);
+  const segment = words.segmentAt(at[i]);
+  put("key", `<span class="place">${esc(segment)}</span><span class="you"><i></i>${esc(last.label)} <b>${read(you[i])}</b></span><span><i></i>${esc(target.label)} <b>${read(them[i])}</b></span>`);
+  box.setAttribute("aria-valuemin", 0);
+  box.setAttribute("aria-valuemax", at.length - 1);
+  box.setAttribute("aria-valuenow", i);
+  box.setAttribute("aria-valuetext", `${segment}, ${last.label} ${read(you[i])}, ${target.label} ${read(them[i])}`);
+}
+
+// ---------- Actions ----------
+/** Show a run. The page follows the newest one, and it stays at any other. A plan that is not saved waits at its run. */
+function choose(event = newestEvent(), run = newestRun(event)) {
+  shown = event === newestEvent() && run?.recording_key === newestRun(event)?.recording_key ? null : { event, recording_key: run?.recording_key };
+  removing = null;
+  drafts.forEach((d) => { d.open = false; });
+  $("planSaid").textContent = "";
+  render();
+}
+
+/** A document ID from a text of any length and script. */
+async function idOf(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function parsed(text) {
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+async function take(copy) {
+  if (!copy?.race_day) return say("This is not a copy from Apex Hunter. Select Copy for race day in its Next run tab first.");
+  if (copy.race_day !== FORMAT) return say("This copy comes from another version of Apex Hunter. Publish the page of that version.");
+  say("Saving.");
+  const db = await storage;
+  if (!db) return say("The page has no storage here, so it cannot keep the event.");
+  const id = await idOf(copy.name);
+  try {
+    await db.collection("events").doc(id).set(copy);
+  } catch (error) {
+    return say(`The event was not saved. ${error.message}`);
+  }
+  events.set(id, copy);
+  choose(id);
+  say(`${copy.name} is here with ${copy.runs.length} ${copy.runs.length === 1 ? "run" : "runs"}.`);
+}
+
+function say(text) {
+  $("said").textContent = text;
+}
+
+/** Keep the words with the stretch that they were written for, because a new copy can move the stretch to fix. */
+function write(text) {
+  const { id, event, run, brief, words, draft: known } = current();
+  let draft = known;
+  if (!draft) {
+    const plan = planAfter(event, run, words);
+    draft = { event: id, recording_key: run.recording_key, place: plan ? plan.place : brief.fix ? words.stretchName(brief.fix) : "" };
+    drafts.push(draft);
+  }
+  drafts.forEach((d) => { d.open = d === draft; });
+  draft.text = text;
+  keepDrafts(drafts);
+  return draft;
+}
+
+/** A phone can load the page again at any time, so the words also stay on the device. */
+function keepDrafts(left) {
+  drafts = left;
+  remember("drafts", JSON.stringify(drafts.map((d) => ({ ...d, open: false }))));
+}
+
+/** Save the plan of the shown run. An empty text clears it. */
+async function savePlan(text, draft) {
+  const { id: eventId, event, run } = current();
+  const plan = { event: event.name, after: run.recording_key, text, place: draft?.place ?? "", saved_at: new Date().toISOString() };
+  $("planSaid").textContent = "Saving.";
+  const db = await storage;
+  const id = await idOf(`${plan.event}\n${plan.after}`);
+  try {
+    // One write at a time, because two at once can arrive in the wrong order.
+    await (lastWrite = lastWrite.catch(() => {}).then(() => db.collection("plans").doc(id).set(plan)));
+  } catch (error) {
+    $("planSaid").textContent = `The plan after ${run.label} was not ${text ? "saved" : "cleared"}. ${error.message}`;
+    return;
+  }
+  plans.set(id, plan);
+  if (draft?.text.trim() === text) { // Words that the driver typed since then stay.
+    keepDrafts(drafts.filter((d) => d !== draft));
+    if (draft.open) choose(eventId, run); // The driver sees the saved plan, also when a newer run is here.
+  }
+  $("planSaid").textContent = "";
+  render();
+}
+
+async function removeEvent(id) {
+  const { name } = events.get(id);
+  const db = await storage;
+  try {
+    await db.collection("events").doc(id).delete();
+  } catch (error) {
+    return say(`The event was not removed. ${error.message}`);
+  }
+  events.delete(id);
+  keepDrafts(drafts.filter((d) => d.event !== id));
+  choose();
+  try {
+    for (const [plan, { event }] of [...plans]) if (event === name) await db.collection("plans").doc(plan).delete();
+    say(`${name} is removed. The app still has it.`);
+  } catch (error) {
+    say(`${name} is removed, but some of its plans are still stored. ${error.message}`);
+  }
+}
+
+document.addEventListener("click", (e) => {
+  const button = e.target.closest("button[data-act]");
+  if (!button) return;
+  const { act } = button.dataset;
+  const { id, event, run, words } = current();
+  if (act === "run" || act === "newest") {
+    if (act === "run") choose(id, event.runs.find((r) => r.recording_key === button.dataset.run));
+    else choose();
+    scrollTo({ top: 0 });
+  } else if (act === "change") {
+    write(planAfter(event, run, words).text);
+    render();
+    $("planText").focus();
+  } else if (act === "clear") savePlan("");
+  else if (act === "remove") removeEvent(removing);
+  else if (act === "connect") listen();
+  else {
+    removing = act === "ask" ? id : null;
+    render();
+  }
+});
+$("event").addEventListener("change", (e) => choose(e.target.value));
+$("units").addEventListener("click", () => {
+  metric = !metric;
+  remember("units", metric ? "metric" : "imperial");
+  render();
+});
+$("plan").addEventListener("input", () => write($("planText").value));
+$("plan").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const draft = write($("planText").value);
+  savePlan(draft.text.trim(), draft);
+});
+document.addEventListener("paste", (e) => {
+  const copy = parsed(e.clipboardData.getData("text"));
+  if (e.target.id === "planText" && !copy?.race_day) return;
+  e.preventDefault();
+  take(copy);
+});
+$("paste").addEventListener("input", (e) => { e.target.value = ""; }); // Only a paste counts here.
+
+$("chart").addEventListener("pointermove", (e) => moveTo((e.clientX - $("chart").getBoundingClientRect().left - 34) / ($("chart").clientWidth - 42)));
+$("chart").addEventListener("pointerleave", () => moveTo(null));
+$("chart").addEventListener("keydown", (e) => {
+  const by = { ArrowLeft: -3, ArrowRight: 3 }[e.key];
+  if (!by) return;
+  e.preventDefault();
+  const { fix } = current().brief;
+  moveTo((chartPlace(fix) + by) / (fix.speeds.s_m.length - 1));
+});
+/** The marked place, which is the one where the clocks parted fastest until the driver moves it. */
+function chartPlace(fix) {
+  return cursor?.fix === fix ? cursor.i : fix.speeds.s_m.indexOf(fix.widest.s_m);
+}
+function moveTo(share) {
+  const { event, brief, words } = current();
+  const fix = brief?.fix;
+  if (!fix) return; // A new run took the chart away under the finger.
+  cursor = share === null ? null : { fix, i: Math.round(Math.min(1, Math.max(0, share)) * (fix.speeds.s_m.length - 1)) };
+  drawSpeeds(event, brief, words);
+}
+
+// ---------- Start ----------
+const stops = {}; // One function for each listener, which ends it.
+async function listen() {
+  const db = await storage;
+  const take = {
+    plans: (found) => { plans = found; },
+    events: (found) => { events = found; },
+  };
+  for (const name of Object.keys(take)) {
+    stops[name]?.();
+    link[name] = "waiting";
+    stops[name] = db.collection(name).onSnapshot((found) => {
+      const saved = found.metadata.fromCache; // The storage has not confirmed it.
+      if (saved && found.empty && link[name] === "waiting") return; // It does not know yet whether there is something.
+      link[name] = saved ? "old" : "current";
+      plansKnown ||= link.plans === "current";
+      if (!(saved && found.empty)) take[name](new Map(found.docs.map((d) => [d.id, d.data()])));
+      render();
+    }, (error) => {
+      link[name] = "ended";
+      linkEnd = error.message;
+      render();
+    });
+  }
+  render();
+}
+
+new ResizeObserver(draw).observe($("day"));
+addEventListener("online", render);
+addEventListener("offline", render);
+setTimeout(() => { late = true; render(); }, 10000);
+render();
+if (await storage) listen();
+else {
+  link.events = "none";
+  render();
+}
+</script>
+</body>
+</html>

@@ -444,6 +444,7 @@ body.view-next #btnSwapRuns { display: none; }
 .nr-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 12px; }
 .nr-head h1 { margin: 0; font-size: 26px; line-height: 1.25; letter-spacing: -0.02em; }
 .nr-head p { margin: 0; }
+.nr-head .btn { margin-left: auto; }
 .nr-card {
   min-width: 0;
   padding: 12px 16px;

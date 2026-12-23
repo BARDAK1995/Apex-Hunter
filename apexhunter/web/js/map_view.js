@@ -27,7 +27,6 @@ import {
   hasLocalClip,
   isGapStep,
   isMetric,
-  M_TO_FT,
   OPTIMAL_ID,
   pinSyncHere,
   roomUnit,
@@ -37,6 +36,7 @@ import {
   showToast,
   state,
 } from "./store.js";
+import { M_TO_FT } from "./measure.js";
 
 // Tesla Model 3 dimensions (meters)
 const CAR_LENGTH_M = 4.720;

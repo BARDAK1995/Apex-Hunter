@@ -1,11 +1,9 @@
 /**
- * Apex Hunter store. It holds the shared state, the API client, the unit helpers
- * and the rules for comparing runs, and it keeps the cursor in step across all views.
+ * Apex Hunter store. It holds the shared state, the API client and the texts with units,
+ * and it keeps the cursor in step across all views.
  */
 
-export const MPS_TO_MPH = 2.236936292;
-export const MPS_TO_KMH = 3.6;
-export const M_TO_FT = 3.280839895;
+import { conePenalty, distanceIn, M_TO_FT, sameRecording, speedIn } from "./measure.js";
 
 export const OPTIMAL_ID = "_optimal";
 export const VIEWS = ["next", "cockpit", "map", "telemetry", "video", "paddock"];
@@ -101,9 +99,7 @@ export function roomUnit() {
   return isMetric() ? "m" : "ft";
 }
 export function fmtSpeed(mps, digits = 1) {
-  if (!Number.isFinite(mps)) return "—";
-  const val = mps * (isMetric() ? MPS_TO_KMH : MPS_TO_MPH);
-  return val.toFixed(digits);
+  return speedIn(isMetric(), mps, digits);
 }
 export function fmtMph(mph, digits = 1) {
   if (!Number.isFinite(mph)) return "—";
@@ -142,8 +138,7 @@ export function localizeText(str) {
   return convertUnit(convertUnit(text, "mph", 1.609344, "km/h", 1), "ft", 1 / M_TO_FT, "m", 2);
 }
 export function fmtDist(meters, digits = 0) {
-  if (!Number.isFinite(meters)) return "—";
-  return `${(isMetric() ? meters : meters * M_TO_FT).toFixed(digits)} ${roomUnit()}`;
+  return distanceIn(isMetric(), meters, digits);
 }
 export function fmtSignedDist(meters, digits = 1) {
   return `${meters > 0 ? "+" : ""}${fmtDist(meters, digits)}`;
@@ -187,25 +182,9 @@ export function runTimeOf(r) {
   if (Number.isFinite(r.nose_corrected_s)) return r.nose_corrected_s;
   return null;
 }
-function conePenalty(r) {
-  return 2 * Number(r.cone_penalties || 0);
-}
 export function runAdjustedTime(r) {
   const base = runTimeOf(r);
   return Number.isFinite(base) ? base + conePenalty(r) : null;
-}
-
-/** Lap time of A minus B on one clock, with 2 s per scored cone on both sides. */
-export function lapDelta(a, b) {
-  if (!a || !b || a.dnf || b.dnf) return null;
-  const official = [a, b].every((r) => Number.isFinite(r.official_time_s));
-  const time = official ? "official_time_s" : "telemetry_time_s";
-  // The recording of a partial run does not span the whole lap.
-  if (![a, b].every((r) => Number.isFinite(r[time]) && (official || !r.is_partial))) return null;
-  return {
-    delta_s: a[time] + conePenalty(a) - b[time] - conePenalty(b),
-    clock: official ? "Official times" : "Recorded times",
-  };
 }
 
 /** Why a section of a run does not count, or "". The analysis names these sections in the run's review. */
@@ -923,13 +902,6 @@ function chooseRuns(eventId, bundle) {
 /** The number of the same run in another bundle. */
 function sameRun(id, from, to) {
   return id === OPTIMAL_ID ? to.theoretical_optimal?.id : sameRecording(from.runs.find((r) => r.id === id), to.runs)?.id;
-}
-
-/** The row of the same recording in another analysis. A recording key is a moment well inside its run. */
-export function sameRecording(run, rows) {
-  if (!run) return null;
-  const [stamp, pts] = run.recording_key.split("@");
-  return rows.find((r) => r.video_clips.some((c) => c.stamp === stamp && c.clip_pts_start <= pts && pts <= c.clip_pts_end));
 }
 
 /**
