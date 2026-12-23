@@ -21,11 +21,16 @@ import {
   getRunB,
   getRunBMatchState,
   getRunSummary,
+  getSegments,
   hasComparableVideoRunB,
   mediaUrl,
   OPTIMAL_ID,
+  sameSection,
   sampleAtDist,
   setCursorDist,
+  setRuns,
+  setSegment,
+  setSyncOption,
   showToast,
   speedUnit,
   state,
@@ -68,11 +73,12 @@ const LAYOUT_SPECS = {
 };
 
 let tilesContainer, stageEl, hudCanvas, hudCtx, emptyEl, scrubberEl;
-const VIDEO_NOT_IN_COPY = "Video not included in this copy";
 let tileEntries = []; // [{ spec, wrap, video, badge, unavail, currentSrc, pendingSeek }]
 let playRaf = 0;
 let lastFrameTs = 0;
 let playRunT = 0; // Active run elapsed seconds during continuous playback
+let replayEnd = null; // Where a replay stops that joins several sections
+let loadedRuns = null;
 let hudRaf = 0;
 let seekThrottleTs = 0;
 const HUD_G_BLEND_TAU_S = 0.08; // Gentle 80ms smoothing blend at full 60 fps during playback (zero freeze)
@@ -190,7 +196,6 @@ function syncVideosToCursor(forceSeek = false) {
   seekThrottleTs = now;
 
   let anyVideoAvailable = false;
-  let anyNotInCopy = false;
   let metaText = "—";
 
   for (const entry of tileEntries) {
@@ -216,19 +221,22 @@ function syncVideosToCursor(forceSeek = false) {
     }
 
     const loc = videoLocationAtRunTime(run, runT, entry.spec.cam);
-    if (!loc || !loc.available) {
-      // A linked clip that the server does not have on disk is missing from this copy of the data.
-      const notInCopy = Boolean(loc?.relpath);
-      anyNotInCopy ||= notInCopy;
-      entry.unavail.textContent = notInCopy ? VIDEO_NOT_IN_COPY : `${camLabel} clip unavailable`;
+    if (!loc || !loc.available || !loc.relpath) {
+      entry.unavail.textContent = `${camLabel} clip unavailable`;
       entry.unavail.hidden = false;
       entry.video.pause();
+      if (entry.currentSrc) {
+        entry.currentSrc = "";
+        entry.pendingSeek = null;
+        entry.video.removeAttribute("src");
+        entry.video.load();
+      }
       continue;
     }
 
     anyVideoAvailable = true;
     entry.unavail.hidden = true;
-    const url = mediaUrl(loc.relpath, entry.spec.cam === "back");
+    const url = mediaUrl(loc.relpath);
 
     if (entry.currentSrc !== url) {
       entry.currentSrc = url;
@@ -261,10 +269,7 @@ function syncVideosToCursor(forceSeek = false) {
     }
   }
 
-  if (emptyEl) {
-    emptyEl.hidden = anyVideoAvailable || state.offline;
-    emptyEl.textContent = anyNotInCopy ? VIDEO_NOT_IN_COPY : "No local TeslaCam MP4 linked for this run.";
-  }
+  if (emptyEl) emptyEl.hidden = anyVideoAvailable || state.offline;
 
   // Update clock badge & scrubber
   const masterRun = resolveRunForSide("blink").run || getRunA();
@@ -281,19 +286,19 @@ function syncVideosToCursor(forceSeek = false) {
 }
 
 // ---------- Playback Engine ----------
+function playbackEnd() {
+  return replayEnd ?? getActiveSegment()?.end_m ?? getCourseLength();
+}
+
 function startPlayback() {
   const master = resolveRunForSide(state.videoLayout === "compare" ? "A" : "blink").run;
   if (!master) return;
-  const s = sampleAtDist(master, state.cursorDist);
-  const seg = getActiveSegment();
-  const maxD = seg ? seg.end_m : getCourseLength();
-  if (state.cursorDist >= maxD - 1.0) {
-    setCursorDist(seg ? seg.start_m : 0, "video");
+  if (state.cursorDist >= playbackEnd() - 1.0) {
+    setCursorDist(getActiveSegment()?.start_m ?? 0, "video");
   }
   const s0 = sampleAtDist(master, state.cursorDist);
   playRunT = Number.isFinite(s0?.t) ? s0.t : 0;
   state.playing = true;
-  lastFrameTs = performance.now();
 
   const btn = document.getElementById("btnPlay");
   if (btn) btn.textContent = "❚❚ Pause";
@@ -313,8 +318,7 @@ function startPlayback() {
     playRunT += dt;
 
     const nextDist = distAtRunTime(master, playRunT);
-    const activeSeg = getActiveSegment();
-    const stopDist = activeSeg ? activeSeg.end_m : getCourseLength();
+    const stopDist = playbackEnd();
 
     if (!Number.isFinite(nextDist) || nextDist >= stopDist - 0.15) {
       setCursorDist(stopDist, "video");
@@ -326,7 +330,11 @@ function startPlayback() {
     syncVideosToCursor(false);
     playRaf = requestAnimationFrame(tick);
   };
-  playRaf = requestAnimationFrame(tick);
+  // The clock starts at the first frame. Its time can lie before the present moment.
+  playRaf = requestAnimationFrame((now) => {
+    lastFrameTs = now;
+    playRaf = requestAnimationFrame(tick);
+  });
 }
 
 export function pausePlayback() {
@@ -340,6 +348,45 @@ export function pausePlayback() {
   const btn = document.getElementById("btnPlay");
   if (btn) btn.textContent = "▶ Play";
   scheduleHudDraw();
+}
+
+/** Play one section from its entry, or play on to `endM` when a stretch joins several sections. */
+export function replaySegment(segmentId, endM = null) {
+  pausePlayback();
+  setSegment(segmentId, { jumpToEntry: true });
+  replayEnd = endM;
+  startPlayback();
+}
+
+/**
+ * Load another run as Run B and start both cars together at the entry of one section.
+ * The answer is false when the run did not load or the driver has chosen something else meanwhile.
+ */
+export async function ghostRace(runId, segmentId) {
+  const asked = getSegments().find((s) => s.id === segmentId);
+  // Run A cannot race itself. It keeps the present Run B when the caller names Run A.
+  if (runId !== state.runAId && !await setRuns(state.runAId, runId)) return false;
+  const section = sameSection(asked, getSegments()); // A newer analysis can come with the run.
+  if (!section) return false;
+  setSegment(section.id, { jumpToEntry: true });
+  setSyncOption(`seg:${section.id}`, { autoCompareVideo: true });
+  return true;
+}
+
+/** Play a rear-camera sighting at half speed, from one second before it to one second after it. */
+export function playSighting(player, cue, onMissing) {
+  player.onerror = onMissing;
+  player.onloadedmetadata = () => {
+    player.currentTime = Math.max(0, cue.pts_s - 1);
+    player.playbackRate = 0.5;
+    player.play().catch(() => {});
+  };
+  player.ontimeupdate = () => {
+    if (!player.paused && player.currentTime >= cue.pts_s + 1) player.pause();
+  };
+  player.src = mediaUrl(cue.relpath);
+  player.preload = "metadata";
+  player.load();
 }
 
 export function togglePlayback() {
@@ -377,6 +424,48 @@ export function toggleBlinkRun() {
 }
 
 // ---------- Live Crisp Canvas Telemetry HUD ----------
+function drawWheel(cx, cy, steerDeg) {
+  const r = 17;
+  hudCtx.save();
+  hudCtx.translate(cx, cy);
+  hudCtx.rotate((steerDeg * Math.PI) / 180);
+  hudCtx.strokeStyle = "#c084fc";
+  hudCtx.lineWidth = 3;
+  hudCtx.beginPath();
+  hudCtx.arc(0, 0, r, 0, Math.PI * 2);
+  hudCtx.stroke();
+  hudCtx.beginPath();
+  hudCtx.moveTo(-r + 2, 0);
+  hudCtx.lineTo(r - 2, 0);
+  hudCtx.moveTo(0, 0);
+  hudCtx.lineTo(0, r - 2);
+  hudCtx.stroke();
+  // Top center marker
+  hudCtx.fillStyle = "#fde047";
+  hudCtx.beginPath();
+  hudCtx.arc(0, -r, 2.8, 0, Math.PI * 2);
+  hudCtx.fill();
+  hudCtx.restore();
+}
+
+function drawGCircle(cx, cy, latG, lonG) {
+  const r = 19;
+  hudCtx.strokeStyle = "rgba(255,255,255,0.28)";
+  hudCtx.lineWidth = 1;
+  hudCtx.beginPath();
+  hudCtx.arc(cx, cy, r, 0, Math.PI * 2);
+  hudCtx.arc(cx, cy, r * 0.66, 0, Math.PI * 2);
+  hudCtx.stroke();
+  hudCtx.beginPath();
+  hudCtx.moveTo(cx - r, cy); hudCtx.lineTo(cx + r, cy);
+  hudCtx.moveTo(cx, cy - r); hudCtx.lineTo(cx, cy + r);
+  hudCtx.stroke();
+  hudCtx.fillStyle = "#f43f5e";
+  hudCtx.beginPath();
+  hudCtx.arc(cx + clamp(latG / 1.5, -1, 1) * r, cy + clamp(lonG / 1.5, -1, 1) * r, 3.6, 0, Math.PI * 2);
+  hudCtx.fill();
+}
+
 function drawHud() {
   hudRaf = 0;
   if (!hudCanvas || !hudCtx) return;
@@ -420,47 +509,25 @@ function drawHud() {
   hudCtx.textAlign = "right";
   hudCtx.fillText(fmtSpeed(s.speed_mps, 0), barX + 60, barY + 32);
   hudCtx.fillStyle = "#38bdf8";
-  hudCtx.font = "700 10px Consolas, monospace";
+  hudCtx.font = "700 12px Consolas, monospace";
   hudCtx.fillText(speedUnit().toUpperCase(), barX + 60, barY + 45);
 
-  // 2. Rotating Steering Wheel Graphic
-  const wCx = barX + 94;
-  const wCy = barY + barH / 2;
-  const wR = 17;
-  const steerRad = ((s.steer_deg || 0) * Math.PI) / 180;
-  hudCtx.save();
-  hudCtx.translate(wCx, wCy);
-  hudCtx.rotate(steerRad);
-  hudCtx.strokeStyle = "#c084fc";
-  hudCtx.lineWidth = 3;
-  hudCtx.beginPath();
-  hudCtx.arc(0, 0, wR, 0, Math.PI * 2);
-  hudCtx.stroke();
-  hudCtx.beginPath();
-  hudCtx.moveTo(-wR + 2, 0);
-  hudCtx.lineTo(wR - 2, 0);
-  hudCtx.moveTo(0, 0);
-  hudCtx.lineTo(0, wR - 2);
-  hudCtx.stroke();
-  // Top center marker
-  hudCtx.fillStyle = "#fde047";
-  hudCtx.beginPath();
-  hudCtx.arc(0, -wR, 2.8, 0, Math.PI * 2);
-  hudCtx.fill();
-  hudCtx.restore();
+  // A narrow deck has no room for the wheel and the G-circle.
+  const wide = barW >= 440;
+  if (wide) drawWheel(barX + 94, barY + barH / 2, s.steer_deg || 0);
 
   // 3. Throttle & Brake / Regen Bars
-  const pX = barX + 126;
+  const pX = barX + (wide ? 126 : 72);
   const pW = 92;
   const throttle = clamp(s.throttle_pct || 0, 0, 100);
   hudCtx.fillStyle = "rgba(255,255,255,0.12)";
-  hudCtx.fillRect(pX, barY + 12, pW, 10);
+  hudCtx.fillRect(pX, barY + 14, pW, 9);
   hudCtx.fillStyle = "#10b981";
-  hudCtx.fillRect(pX, barY + 12, (pW * throttle) / 100, 10);
+  hudCtx.fillRect(pX, barY + 14, (pW * throttle) / 100, 9);
   hudCtx.fillStyle = "#eef4f8";
-  hudCtx.font = "700 10px Consolas, monospace";
+  hudCtx.font = "700 12px Consolas, monospace";
   hudCtx.textAlign = "left";
-  hudCtx.fillText(`THR ${throttle.toFixed(0)}%`, pX, barY + 9);
+  hudCtx.fillText(`THR ${throttle.toFixed(0)}%`, pX, barY + 11);
 
   // Brake / Regen Pill (only flag EV REGEN when off throttle or explicit lift_regen!)
   const isBrake = Boolean(s.brake) || s.brake_state === "mech_brake" || s.brake_state === "trail_brake";
@@ -475,9 +542,9 @@ function drawHud() {
   hudCtx.fill();
   hudCtx.fillStyle = isBrake || isRegen ? "#090d12" : "#94a3b8";
   hudCtx.textAlign = "center";
-  hudCtx.fillText(isBrake ? "BRAKE ON" : isRegen ? "EV REGEN" : "BRAKE OFF", pX + pW / 2, barY + 40);
+  hudCtx.fillText(isBrake ? "BRAKE ON" : isRegen ? "EV REGEN" : "BRAKE OFF", pX + pW / 2, barY + 41);
 
-  // 4. Mini G-Circle & Full-Rate Smooth G Readout (braking lon_g < 0 => UP; accelerating lon_g > 0 => DOWN)
+  // 4. G-Circle & Full-Rate Smooth G Readout (braking lon_g < 0 => UP; accelerating lon_g > 0 => DOWN)
   const rawLat = Number.isFinite(s.lat_g) ? s.lat_g : 0;
   const rawLon = Number.isFinite(s.lon_g) ? s.lon_g : 0;
   const nowHud = performance.now();
@@ -493,43 +560,25 @@ function drawHud() {
   }
   hudGBlend = { ts: nowHud, runId: run.id, lat: dispLat, lon: dispLon };
 
-  const gCx = barX + 252;
-  const gCy = barY + barH / 2;
-  const gR = 19;
-  hudCtx.strokeStyle = "rgba(255,255,255,0.28)";
-  hudCtx.lineWidth = 1;
-  hudCtx.beginPath();
-  hudCtx.arc(gCx, gCy, gR, 0, Math.PI * 2);
-  hudCtx.arc(gCx, gCy, gR * 0.66, 0, Math.PI * 2);
-  hudCtx.stroke();
-  hudCtx.beginPath();
-  hudCtx.moveTo(gCx - gR, gCy); hudCtx.lineTo(gCx + gR, gCy);
-  hudCtx.moveTo(gCx, gCy - gR); hudCtx.lineTo(gCx, gCy + gR);
-  hudCtx.stroke();
-  const dotX = gCx + clamp(dispLat / 1.5, -1, 1) * gR;
-  const dotY = gCy + clamp(dispLon / 1.5, -1, 1) * gR;
-  hudCtx.fillStyle = "#f43f5e";
-  hudCtx.beginPath();
-  hudCtx.arc(dotX, dotY, 3.6, 0, Math.PI * 2);
-  hudCtx.fill();
+  if (wide) drawGCircle(barX + 252, barY + barH / 2, dispLat, dispLon);
 
   // 5. G Readout (full 60 fps smooth update), Delta & Cone Clearance
-  const infoX = barX + 284;
+  const infoX = barX + (wide ? 284 : 174);
   hudCtx.textAlign = "left";
   hudCtx.fillStyle = "#eef4f8";
-  hudCtx.font = "700 11.5px Consolas, monospace";
-  hudCtx.fillText(`${fmtNum(dispComb, 2)}G  (L ${fmtSigned(dispLat, 2)})`, infoX, barY + 20);
+  hudCtx.font = "700 12px Consolas, monospace";
+  hudCtx.fillText(`${fmtNum(dispComb, 2)}G  (L ${fmtSigned(dispLat, 2)})`, infoX, barY + 17);
 
   const matchB = runB && tag === "A" ? getRunBMatchState(run, runB, state.cursorDist) : null;
   const dt = matchB?.dtFromSync;
   if (Number.isFinite(dt)) {
     hudCtx.fillStyle = dt <= 0 ? "#10b981" : "#f43f5e";
     const syncTag = matchB.isMidCourse ? ` (${matchB.anchorLabel})` : "";
-    hudCtx.fillText(`Δt ${fmtSigned(dt, 2, "s")}${syncTag}`, infoX, barY + 36);
+    hudCtx.fillText(`Δt ${fmtSigned(dt, 2, "s")}${syncTag}`, infoX, barY + 32);
   }
   if (Number.isFinite(s.clearance_min_m)) {
     hudCtx.fillStyle = s.clearance_min_m < 0.30 ? "#f43f5e" : "#fbbf24";
-    hudCtx.fillText(`Room ${fmtRoom(s.clearance_min_m)}`, infoX + (matchB?.isMidCourse ? 116 : 86), barY + 36);
+    hudCtx.fillText(`Room ${fmtRoom(s.clearance_min_m)}`, infoX, barY + 47);
   }
   hudCtx.restore();
 }
@@ -614,13 +663,22 @@ export function initVideoDeck() {
 
   new ResizeObserver(scheduleHudDraw).observe(stageEl);
 
-  bus.on("bundle:loaded", () => rebuildTiles());
-  bus.on("runs:changed", () => {
+  const showRuns = () => {
+    const runs = [state.eventId, state.runAId, state.runBId].join("/");
+    if (runs === loadedRuns) {
+      syncVideosToCursor(true); // A newer analysis of the same runs. The playback goes on.
+      return;
+    }
+    loadedRuns = runs;
+    replayEnd = null;
     state.blinkTarget = "A";
     const blinkBtn = document.getElementById("btnBlinkToggle");
     if (blinkBtn) { blinkBtn.textContent = "Run A"; blinkBtn.classList.remove("active-amber"); }
     rebuildTiles();
-  });
+  };
+  bus.on("bundle:loaded", showRuns);
+  bus.on("runs:changed", showRuns);
+  bus.on("segment:changed", () => { replayEnd = null; });
   bus.on("cursor:changed", ({ source }) => {
     if (source === "video") {
       scheduleHudDraw();

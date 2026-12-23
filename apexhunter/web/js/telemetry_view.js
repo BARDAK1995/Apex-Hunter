@@ -18,6 +18,7 @@ import {
   fmtNum,
   fmtRoom,
   fmtSigned,
+  fmtSignedDist,
   fmtSpeed,
   getActiveSegment,
   getCourseLength,
@@ -26,6 +27,8 @@ import {
   getRunBMatchState,
   getSegments,
   getSyncAnchor,
+  hasGap,
+  isGapStep,
   isMetric,
   M_TO_FT,
   MPS_TO_KMH,
@@ -146,30 +149,42 @@ function updateReadout(runA, runB) {
     `<span class="ro-item"><span class="ro-label">Steer</span><b>${fmtSigned(sA.steer_deg, 0, "°")}</b></span>`,
   );
   if (Number.isFinite(sA.line_offset_m)) {
-    items.push(`<span class="ro-item"><span class="ro-label">Line</span><b>${fmtSigned(sA.line_offset_m, 2, "m")}</b></span>`);
+    items.push(`<span class="ro-item"><span class="ro-label">Line</span><b>${fmtSignedDist(sA.line_offset_m, 2)}</b></span>`);
   }
   if (Number.isFinite(sA.clearance_min_m)) {
     const cls = sA.clearance_min_m < 0.30 ? "val-loss" : sA.clearance_min_m < 0.70 ? "val-warn" : "val-gain";
     items.push(`<span class="ro-item"><span class="ro-label">Room</span><b class="${cls}">${fmtRoom(sA.clearance_min_m)}</b></span>`);
   }
+  if (hasGap(runA) || hasGap(runB)) {
+    items.push(`<span class="ro-item"><b style="color:var(--ink-muted)">- -</b>Interpolated</span>`);
+  }
   el.innerHTML = items.join("");
 }
 
-function drawPolyline(g, xs, ys, xMap, yMap, color, width = 1.8, dash = []) {
+/** Draw one trace. Steps for which isGap(k) holds are interpolated and get a thin muted dash. */
+function drawTrace(g, xs, ys, isGap, xMap, yMap, color, width, dash = []) {
+  const drawSteps = (gaps) => {
+    g.beginPath();
+    let pen = false;
+    for (let k = 1; k < xs.length; k++) {
+      const draws = isGap(k) === gaps && Number.isFinite(ys[k - 1]) && Number.isFinite(ys[k]);
+      if (draws) {
+        if (!pen) g.moveTo(xMap(xs[k - 1]), yMap(ys[k - 1]));
+        g.lineTo(xMap(xs[k]), yMap(ys[k]));
+      }
+      pen = draws;
+    }
+    g.stroke();
+  };
   g.save();
   g.strokeStyle = color;
   g.lineWidth = width;
   g.setLineDash(dash);
-  g.beginPath();
-  let moving = true;
-  for (let i = 0; i < xs.length; i++) {
-    const xv = xs[i], yv = ys[i];
-    if (!Number.isFinite(xv) || !Number.isFinite(yv)) { moving = true; continue; }
-    const px = xMap(xv);
-    const py = yMap(yv);
-    if (moving) { g.moveTo(px, py); moving = false; } else g.lineTo(px, py);
-  }
-  g.stroke();
+  drawSteps(false);
+  g.strokeStyle = cssVar("--ink-muted");
+  g.lineWidth = 1.2;
+  g.setLineDash([2, 3]);
+  drawSteps(true);
   g.restore();
 }
 
@@ -239,13 +254,16 @@ function draw() {
   };
   const visA = sliceVisible(runA);
   const visB = sliceVisible(runB);
+  const gapA = (k) => isGapStep(runA, visA.idxs[k]);
+  const gapB = (k) => isGapStep(runB, visB.idxs[k]);
+  const gapEither = (k) => gapA(k) || isGapStep(runB, visA.idxs[k]);
 
   // 1. Segment Header Strip & Background Vertical Lines
   segHeaderBoxes = [];
   const segs = getSegments();
   const activeSeg = getActiveSegment();
   ctx.save();
-  ctx.font = "600 10.5px Consolas, monospace";
+  ctx.font = "600 12px Consolas, monospace";
   for (let i = 0; i < segs.length; i++) {
     const seg = segs[i];
     let x0 = seg.start_m, x1 = seg.end_m;
@@ -329,15 +347,15 @@ function draw() {
     // Band label
     ctx.save();
     ctx.fillStyle = inkDim;
-    ctx.font = "600 10px Consolas, monospace";
+    ctx.font = "600 12px Consolas, monospace";
     ctx.textAlign = "left";
-    ctx.fillText(band.label, PAD_L + 5, yTop + 11);
+    ctx.fillText(band.label, PAD_L + 5, yTop + 12);
     ctx.restore();
 
     const drawYAxis = (vMin, vMax, ticks = 3, digits = 0, zeroLine = false) => {
       const yMap = (v) => yBot - ((v - vMin) / Math.max(1e-6, vMax - vMin)) * (yBot - yTop);
       ctx.save();
-      ctx.font = "10px Consolas, monospace";
+      ctx.font = "12px Consolas, monospace";
       ctx.textAlign = "right";
       ctx.fillStyle = inkDim;
       for (let t = 0; t < ticks; t++) {
@@ -348,7 +366,7 @@ function draw() {
         ctx.moveTo(PAD_L, py);
         ctx.lineTo(W - PAD_R, py);
         ctx.stroke();
-        ctx.fillText(v.toFixed(digits), PAD_L - 5, py + 3.5);
+        ctx.fillText(v.toFixed(digits), PAD_L - 5, clamp(py + 4, yTop + 9, yBot));
       }
       if (zeroLine && vMin < 0 && vMax > 0) {
         const py0 = yMap(0);
@@ -374,8 +392,8 @@ function draw() {
       const lo = all.length ? Math.max(0, Math.floor((Math.min(...all) - 4) / 10) * 10) : 0;
       const hi = all.length ? Math.ceil((Math.max(...all) + 4) / 10) * 10 : 70;
       const yMap = drawYAxis(lo, Math.max(lo + 10, hi), 3, 0);
-      if (runB) drawPolyline(ctx, visB.xs, valsB, xMap, yMap, colB, 1.6, [5, 3]);
-      drawPolyline(ctx, visA.xs, valsA, xMap, yMap, colA, 2.1);
+      if (runB) drawTrace(ctx, visB.xs, valsB, gapB, xMap, yMap, colB, 1.6, [5, 3]);
+      drawTrace(ctx, visA.xs, valsA, gapA, xMap, yMap, colA, 2.1);
     } else if (band.key === "delta") {
       if (runB) {
         const deltas = visA.idxs.map((i) => deltaAtDist(runA, runB, runA.distance_grid_m[i], anchor));
@@ -398,12 +416,12 @@ function draw() {
           ctx.closePath();
           ctx.fill();
         }
-        drawPolyline(ctx, visA.xs, deltas, xMap, yMap, state.theme === "dark" ? "#f8fafc" : "#0f172a", 1.9);
+        drawTrace(ctx, visA.xs, deltas, gapEither, xMap, yMap, state.theme === "dark" ? "#f8fafc" : "#0f172a", 1.9);
       } else {
         drawYAxis(-0.5, 0.5, 3, 1, true);
         ctx.fillStyle = inkDim;
-        ctx.font = "11px Consolas, monospace";
-        ctx.fillText("Select Run B to view Time Δ", PAD_L + 95, yTop + 11);
+        ctx.font = "12px Consolas, monospace";
+        ctx.fillText("Select Run B to view Time Δ", PAD_L + 95, yTop + 12);
       }
     } else if (band.key === "accel") {
       const latA = visA.idxs.map((i) => runA.dist_series.lat_g?.[i] ?? null);
@@ -426,9 +444,9 @@ function draw() {
           ctx.fillRect(xMap(visA.xs[k]) - 1, yTop, 3, yBot - yTop);
         }
       }
-      if (runB) drawPolyline(ctx, visB.xs, latB, xMap, yMap, colB, 1.2, [4, 3]);
-      drawPolyline(ctx, visA.xs, lonA, xMap, yMap, colRegen, 1.5);
-      drawPolyline(ctx, visA.xs, latA, xMap, yMap, colA, 2.0);
+      if (runB) drawTrace(ctx, visB.xs, latB, gapB, xMap, yMap, colB, 1.2, [4, 3]);
+      drawTrace(ctx, visA.xs, lonA, gapA, xMap, yMap, colRegen, 1.5);
+      drawTrace(ctx, visA.xs, latA, gapA, xMap, yMap, colA, 2.0);
     } else if (band.key === "inputs") {
       // Normalized 0..100 for throttle + steering scaled to [-180..180]
       const pedalA = visA.idxs.map((i) => runA.dist_series.throttle_pct?.[i] ?? null);
@@ -446,18 +464,22 @@ function draw() {
           ctx.fillRect(xMap(visA.xs[k]) - 1.5, yTop, 3, 5);
         }
       }
-      if (runB) drawPolyline(ctx, visB.xs, pedalB, xMap, yMap, colB, 1.2, [4, 3]);
-      drawPolyline(ctx, visA.xs, pedalA, xMap, yMap, colGain, 1.8);
-      drawPolyline(ctx, visA.xs, steerA, xMap, yMap, "#a78bfa", 1.5);
+      if (runB) drawTrace(ctx, visB.xs, pedalB, gapB, xMap, yMap, colB, 1.2, [4, 3]);
+      drawTrace(ctx, visA.xs, pedalA, gapA, xMap, yMap, colGain, 1.8);
+      drawTrace(ctx, visA.xs, steerA, gapA, xMap, yMap, "#a78bfa", 1.5);
     } else if (band.key === "line") {
       // Plot lateral line offset (Run A cyan, Run B dashed amber) + overlay close cone room markers!
-      const offA = visA.idxs.map((i) => runA.dist_series.line_offset_m?.[i] ?? null);
-      const offB = visB.idxs.map((i) => runB?.dist_series?.line_offset_m?.[i] ?? null);
+      const offsets = (run, vis) => vis.idxs.map((i) => {
+        const d = run.dist_series.line_offset_m?.[i];
+        return Number.isFinite(d) ? d * roomScale : null;
+      });
+      const offA = offsets(runA, visA);
+      const offB = offsets(runB, visB);
       const finite = [...offA, ...offB].filter(Number.isFinite);
-      const bound = finite.length ? Math.max(2.0, Math.ceil(Math.max(...finite.map(Math.abs)) + 0.5)) : 3.0;
+      const bound = finite.length ? Math.ceil(Math.max(2, ...finite.map(Math.abs)) + 0.5) : 3.0;
       const yMap = drawYAxis(-bound, bound, 3, 1, true);
-      if (runB) drawPolyline(ctx, visB.xs, offB, xMap, yMap, colB, 1.3, [4, 3]);
-      drawPolyline(ctx, visA.xs, offA, xMap, yMap, colA, 1.8);
+      if (runB) drawTrace(ctx, visB.xs, offB, gapB, xMap, yMap, colB, 1.3, [4, 3]);
+      drawTrace(ctx, visA.xs, offA, gapA, xMap, yMap, colA, 1.8);
 
       // Overlay cone-room dots along bottom-to-top scale (0..3.5m) wherever a cone is close
       for (let k = 0; k < visA.idxs.length; k++) {
@@ -477,14 +499,16 @@ function draw() {
   // 3. Bottom X-Axis Ticks
   ctx.save();
   ctx.fillStyle = inkDim;
-  ctx.font = "10.5px Consolas, monospace";
+  ctx.font = "12px Consolas, monospace";
   ctx.textAlign = "center";
-  const span = domMax - domMin;
-  const xStep = span > 400 ? 100 : span > 180 ? 50 : span > 80 ? 20 : span > 25 ? 10 : 5;
-  for (let v = Math.ceil(domMin / xStep) * xStep; v <= domMax; v += xStep) {
-    const px = xMap(v);
-    if (px < PAD_L + 10 || px > W - PAD_R - 10) continue;
-    ctx.fillText(isTime ? `${v.toFixed(0)}s` : `${v.toFixed(0)}m`, px, H - 5);
+  const tickScale = isTime ? 1 : roomScale;
+  const span = (domMax - domMin) * tickScale;
+  const maxTicks = (W - PAD_L - PAD_R) / 62;
+  const xStep = [1, 2, 5, 10, 20, 50, 100, 200, 500].find((s) => span / s <= maxTicks) ?? 1000;
+  for (let v = Math.ceil((domMin * tickScale) / xStep) * xStep; v <= domMax * tickScale; v += xStep) {
+    const px = xMap(v / tickScale);
+    if (px < PAD_L + 14 || px > W - PAD_R - 22) continue;
+    ctx.fillText(`${v} ${isTime ? "s" : roomUnit()}`, px, H - 5);
   }
   ctx.restore();
 
@@ -516,19 +540,19 @@ function draw() {
       ctx.lineTo(sx, H - PAD_B);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.font = "700 9.5px Consolas, monospace";
+      ctx.font = "700 12px Consolas, monospace";
       const lbl = "SYNC";
       const tw = ctx.measureText(lbl).width + 8;
       ctx.fillStyle = "#071622";
       ctx.strokeStyle = "#38bdf8";
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(clamp(sx - tw / 2, PAD_L, W - PAD_R - tw), PAD_T + 2, tw, 13, 3);
+      ctx.roundRect(clamp(sx - tw / 2, PAD_L, W - PAD_R - tw), PAD_T + 2, tw, 15, 3);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = "#7dd3fc";
       ctx.textAlign = "center";
-      ctx.fillText(lbl, clamp(sx, PAD_L + tw / 2, W - PAD_R - tw / 2), PAD_T + 11.5);
+      ctx.fillText(lbl, clamp(sx, PAD_L + tw / 2, W - PAD_R - tw / 2), PAD_T + 13.5);
       ctx.restore();
     }
   }
@@ -553,12 +577,12 @@ function draw() {
     // Small 'B' pill at top
     ctx.fillStyle = colB;
     ctx.beginPath();
-    ctx.roundRect(bx - 7, PAD_T + 1, 14, 13, 3);
+    ctx.roundRect(bx - 7, PAD_T + 1, 14, 15, 3);
     ctx.fill();
     ctx.fillStyle = "#090d12";
-    ctx.font = "800 9.5px Consolas, monospace";
+    ctx.font = "800 12px Consolas, monospace";
     ctx.textAlign = "center";
-    ctx.fillText("B", bx, PAD_T + 10.5);
+    ctx.fillText("B", bx, PAD_T + 12.5);
     ctx.restore();
   }
 
@@ -579,12 +603,12 @@ function draw() {
     if (showGhostB) {
       ctx.fillStyle = colA;
       ctx.beginPath();
-      ctx.roundRect(cx - 7, PAD_T + 1, 14, 13, 3);
+      ctx.roundRect(cx - 7, PAD_T + 1, 14, 15, 3);
       ctx.fill();
       ctx.fillStyle = "#04131c";
-      ctx.font = "800 9.5px Consolas, monospace";
+      ctx.font = "800 12px Consolas, monospace";
       ctx.textAlign = "center";
-      ctx.fillText("A", cx, PAD_T + 10.5);
+      ctx.fillText("A", cx, PAD_T + 12.5);
     }
     ctx.restore();
   }
@@ -682,6 +706,12 @@ export function initTelemetryView() {
     }
   });
 
+  // The browser cancels the pointer when a vertical swipe scrolls the page.
+  canvas.addEventListener("pointercancel", () => {
+    dragZoom = null;
+    scheduleTelemetryDraw();
+  });
+
   canvas.addEventListener("pointerup", (ev) => {
     if (!dragZoom) return;
     const rect = canvas.getBoundingClientRect();
@@ -713,6 +743,6 @@ export function initTelemetryView() {
   bus.on("cursor:changed", scheduleTelemetryDraw);
   bus.on("sync:changed", scheduleTelemetryDraw);
   bus.on("theme:changed", scheduleTelemetryDraw);
-  bus.on("units:changed", scheduleTelemetryDraw);
+  bus.on("units:changed", () => { updateScopeBadge(); scheduleTelemetryDraw(); });
   bus.on("view:changed", () => setTimeout(scheduleTelemetryDraw, 30));
 }

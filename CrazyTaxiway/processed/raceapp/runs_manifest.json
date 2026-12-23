@@ -8,11 +8,17 @@
       "status": "complete",
       "start_wall_iso": "2026-11-21T09:23:12",
       "clock_str": "09:23:12",
-      "elapsed_s": 59.4714,
-      "nose_corrected_s": 59.5472,
+      "timing": {
+        "start_run_t": 1.2124495132130946,
+        "end_run_t": 60.42426427378229,
+        "start_source": "pillar_tripods",
+        "finish_source": "pillar_tripods"
+      },
+      "elapsed_s": 59.2118,
+      "nose_corrected_s": 59.1899,
       "covered_s_range": [
         0.0,
-        899.459
+        897.774
       ],
       "primary_camera": "front",
       "clips": [
@@ -20,9 +26,9 @@
           "clip_idx": 0,
           "stamp": "2026-11-21_09-22-36",
           "relpath": "raw/2026-11-21_09-26-27/2026-11-21_09-22-36-front.mp4",
-          "start_run_t": -0.01189,
-          "end_run_t": 23.26161,
-          "clip_pts_start": 36.2824,
+          "start_run_t": -1.480365,
+          "end_run_t": 23.241858,
+          "clip_pts_start": 34.8324,
           "clip_pts_end": 59.5559,
           "files": {
             "front": "raw/2026-11-21_09-26-27/2026-11-21_09-22-36-front.mp4",
@@ -45,10 +51,10 @@
           "clip_idx": 1,
           "stamp": "2026-11-21_09-23-36",
           "relpath": "raw/2026-11-21_09-26-27/2026-11-21_09-23-36-front.mp4",
-          "start_run_t": 23.706053,
-          "end_run_t": 59.621453,
+          "start_run_t": 23.686302,
+          "end_run_t": 61.047413,
           "clip_pts_start": 0.0,
-          "clip_pts_end": 35.9154,
+          "clip_pts_end": 37.36,
           "files": {
             "front": "raw/2026-11-21_09-26-27/2026-11-21_09-23-36-front.mp4",
             "left_pillar": "raw/2026-11-21_09-26-27/2026-11-21_09-23-36-left_pillar.mp4",
@@ -69,32 +75,90 @@
       ],
       "join_gaps": [
         {
-          "run_t": 23.4838,
+          "run_t": 23.4641,
           "gap_s": 0.4444,
           "seq_delta": 16
         }
       ],
       "se2_align": {
-        "dx": -0.2826,
-        "dy": -1.6193,
-        "dtheta_deg": 0.0278
+        "dx": -0.4639,
+        "dy": -2.7559,
+        "dtheta_deg": 0.169
       },
       "fusion_qa": {
         "raw_jumps_fixed": 9,
-        "max_raw_jump_m": 2.173,
-        "cross_track_med_m": 0.4513,
-        "roll_alpha": 0.8983,
+        "max_raw_jump_m": 2.176,
+        "cross_track_med_m": 0.5788,
+        "roll_alpha": 0.8933,
         "ax_bias": 0.1363,
         "ay_bias": -0.0125,
         "imu_delay_frames": 1,
         "cone_slam_locked": true
       },
       "cone_slam_qa": {
-        "pose_shift_rms_m": 0.8382,
-        "pose_shift_max_m": 1.7604,
-        "yaw_corr_max_deg": 1.665,
-        "max_kinematic_step_err_m": 0.0143,
-        "observations_used": 236
+        "pose_shift_rms_m": 1.4002,
+        "pose_shift_max_m": 2.7409,
+        "yaw_corr_max_deg": 2.58,
+        "max_kinematic_step_err_m": 0.0086,
+        "observations_used": 1451,
+        "start_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 96,
+          "t_s": 1.2124495132130946,
+          "nose_t_s": 1.0490207671911067,
+          "heads_m": [
+            [
+              0.9298310548407334,
+              -4.574931738995949
+            ],
+            [
+              -0.06722381457193531,
+              3.7215079832991993
+            ]
+          ],
+          "width_m": 8.356137294126773,
+          "bearing_sweep_deg": [
+            29.928899716216762,
+            54.7859354404454
+          ],
+          "head_errors_m": [
+            0.005565955783959686,
+            0.005147483466796388
+          ],
+          "median_ray_error_m": 0.005565955783959686,
+          "width_spread_m": 0.13375053597685493,
+          "width_review": false,
+          "world_time_s": 1.2138790336439669
+        },
+        "finish_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 2210,
+          "t_s": 60.42426427378229,
+          "nose_t_s": 60.23891911008607,
+          "heads_m": [
+            [
+              1.5659715670997516,
+              -4.075916710271361
+            ],
+            [
+              0.9291642417648619,
+              4.384472997397374
+            ]
+          ],
+          "width_m": 8.484321868907806,
+          "bearing_sweep_deg": [
+            68.4233573818618,
+            64.08568630352848
+          ],
+          "head_errors_m": [
+            0.003199918335760943,
+            0.006357859056488779
+          ],
+          "median_ray_error_m": 0.006357859056488779,
+          "width_spread_m": 0.14141586183131416,
+          "width_review": false,
+          "world_time_s": 60.42944292484161
+        }
       }
     },
     {
@@ -105,11 +169,17 @@
       "status": "complete",
       "start_wall_iso": "2026-11-21T09:37:36",
       "clock_str": "09:37:36",
-      "elapsed_s": 52.8558,
-      "nose_corrected_s": 52.9927,
+      "timing": {
+        "start_run_t": 1.1478063079342915,
+        "end_run_t": 53.525054184334955,
+        "start_source": "pillar_tripods",
+        "finish_source": "gap_interpolation"
+      },
+      "elapsed_s": 52.3772,
+      "nose_corrected_s": 52.3987,
       "covered_s_range": [
         0.0,
-        899.459
+        897.774
       ],
       "primary_camera": "front",
       "clips": [
@@ -117,10 +187,10 @@
           "clip_idx": 0,
           "stamp": "2026-11-21_09-37-30",
           "relpath": "raw/2026-11-21_09-39-47/2026-11-21_09-37-30-front.mp4",
-          "start_run_t": -0.012095,
-          "end_run_t": 52.989205,
-          "clip_pts_start": 6.6085,
-          "clip_pts_end": 59.6098,
+          "start_run_t": -1.488702,
+          "end_run_t": 53.316853,
+          "clip_pts_start": 5.1626,
+          "clip_pts_end": 59.9676,
           "files": {
             "front": "raw/2026-11-21_09-39-47/2026-11-21_09-37-30-front.mp4",
             "left_pillar": "raw/2026-11-21_09-39-47/2026-11-21_09-37-30-left_pillar.mp4",
@@ -137,30 +207,90 @@
             "right_repeater": 0.0284,
             "back": -0.07115
           }
+        },
+        {
+          "clip_idx": 1,
+          "stamp": "2026-11-21_09-38-30",
+          "relpath": "raw/2026-11-21_09-39-47/2026-11-21_09-38-30-front.mp4",
+          "start_run_t": 53.844631,
+          "end_run_t": 54.427964,
+          "clip_pts_start": 0.0,
+          "clip_pts_end": 0.5857,
+          "files": {
+            "front": "raw/2026-11-21_09-39-47/2026-11-21_09-38-30-front.mp4",
+            "left_pillar": "raw/2026-11-21_09-39-47/2026-11-21_09-38-30-left_pillar.mp4",
+            "right_pillar": "raw/2026-11-21_09-39-47/2026-11-21_09-38-30-right_pillar.mp4",
+            "left_repeater": "raw/2026-11-21_09-39-47/2026-11-21_09-38-30-left_repeater.mp4",
+            "right_repeater": "raw/2026-11-21_09-39-47/2026-11-21_09-38-30-right_repeater.mp4",
+            "back": "raw/2026-11-21_09-39-47/2026-11-21_09-38-30-back.mp4"
+          },
+          "cam_offsets_s": {
+            "front": 0.0,
+            "left_pillar": 0.0251,
+            "right_pillar": 0.0364,
+            "left_repeater": 0.0326,
+            "right_repeater": 0.0252,
+            "back": -0.0514
+          }
         }
       ],
-      "join_gaps": [],
+      "join_gaps": [
+        {
+          "run_t": 53.5807,
+          "gap_s": 0.5278,
+          "seq_delta": 19
+        }
+      ],
       "se2_align": {
-        "dx": -0.236,
-        "dy": -1.1481,
-        "dtheta_deg": -0.1069
+        "dx": -0.696,
+        "dy": -2.5367,
+        "dtheta_deg": 0.0494
       },
       "fusion_qa": {
         "raw_jumps_fixed": 17,
-        "max_raw_jump_m": 4.971,
-        "cross_track_med_m": 0.3639,
-        "roll_alpha": 0.926,
+        "max_raw_jump_m": 4.93,
+        "cross_track_med_m": 0.2183,
+        "roll_alpha": 0.9241,
         "ax_bias": 0.0175,
         "ay_bias": -0.0675,
-        "imu_delay_frames": 3,
+        "imu_delay_frames": 2,
         "cone_slam_locked": true
       },
       "cone_slam_qa": {
-        "pose_shift_rms_m": 0.6745,
-        "pose_shift_max_m": 1.1742,
-        "yaw_corr_max_deg": 1.484,
-        "max_kinematic_step_err_m": 0.0115,
-        "observations_used": 303
+        "pose_shift_rms_m": 2.0894,
+        "pose_shift_max_m": 3.3039,
+        "yaw_corr_max_deg": 2.948,
+        "max_kinematic_step_err_m": 0.0072,
+        "observations_used": 1312,
+        "start_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 94,
+          "t_s": 1.1478063079342915,
+          "nose_t_s": 0.989203856598057,
+          "heads_m": [
+            [
+              1.0099331375541682,
+              -4.528175844650646
+            ],
+            [
+              -0.11957343971453735,
+              3.6761811741688257
+            ]
+          ],
+          "width_m": 8.281742521978428,
+          "bearing_sweep_deg": [
+            32.11677736344718,
+            56.2390053806197
+          ],
+          "head_errors_m": [
+            0.0062990770935134055,
+            0.008094154270143733
+          ],
+          "median_ray_error_m": 0.008094154270143733,
+          "width_spread_m": 0.13375053597685493,
+          "width_review": false,
+          "world_time_s": 1.1472680933880612
+        }
       }
     },
     {
@@ -171,11 +301,17 @@
       "status": "complete",
       "start_wall_iso": "2026-11-21T09:51:14",
       "clock_str": "09:51:14",
-      "elapsed_s": 50.8214,
-      "nose_corrected_s": 50.9704,
+      "timing": {
+        "start_run_t": 1.1909025708172685,
+        "end_run_t": 51.42230285979712,
+        "start_source": "pillar_tripods",
+        "finish_source": "pillar_tripods"
+      },
+      "elapsed_s": 50.2314,
+      "nose_corrected_s": 50.2903,
       "covered_s_range": [
         0.0,
-        899.459
+        897.774
       ],
       "primary_camera": "front",
       "clips": [
@@ -183,9 +319,9 @@
           "clip_idx": 0,
           "stamp": "2026-11-21_09-50-36",
           "relpath": "raw/2026-11-21_09-52-54/2026-11-21_09-50-36-front.mp4",
-          "start_run_t": -0.015082,
-          "end_run_t": 21.041418,
-          "clip_pts_start": 38.557,
+          "start_run_t": -1.480821,
+          "end_run_t": 21.046957,
+          "clip_pts_start": 37.0829,
           "clip_pts_end": 59.6135,
           "files": {
             "front": "raw/2026-11-21_09-52-54/2026-11-21_09-50-36-front.mp4",
@@ -208,10 +344,10 @@
           "clip_idx": 1,
           "stamp": "2026-11-21_09-51-36",
           "relpath": "raw/2026-11-21_09-52-54/2026-11-21_09-51-36-front.mp4",
-          "start_run_t": 21.430309,
-          "end_run_t": 50.904509,
+          "start_run_t": 21.435846,
+          "end_run_t": 52.380291,
           "clip_pts_start": 0.0,
-          "clip_pts_end": 29.4742,
+          "clip_pts_end": 30.9489,
           "files": {
             "front": "raw/2026-11-21_09-52-54/2026-11-21_09-51-36-front.mp4",
             "left_pillar": "raw/2026-11-21_09-52-54/2026-11-21_09-51-36-left_pillar.mp4",
@@ -232,32 +368,90 @@
       ],
       "join_gaps": [
         {
-          "run_t": 21.2359,
+          "run_t": 21.2414,
           "gap_s": 0.3889,
           "seq_delta": 14
         }
       ],
       "se2_align": {
-        "dx": -0.5163,
-        "dy": -0.2977,
-        "dtheta_deg": -0.4354
+        "dx": -0.5562,
+        "dy": -1.5148,
+        "dtheta_deg": -0.3434
       },
       "fusion_qa": {
         "raw_jumps_fixed": 17,
-        "max_raw_jump_m": 5.31,
-        "cross_track_med_m": 0.2691,
-        "roll_alpha": 0.9228,
+        "max_raw_jump_m": 5.326,
+        "cross_track_med_m": 0.2844,
+        "roll_alpha": 0.9199,
         "ax_bias": 0.1525,
         "ay_bias": 0.005,
-        "imu_delay_frames": 3,
+        "imu_delay_frames": 2,
         "cone_slam_locked": true
       },
       "cone_slam_qa": {
-        "pose_shift_rms_m": 0.6756,
-        "pose_shift_max_m": 2.0142,
-        "yaw_corr_max_deg": 1.564,
-        "max_kinematic_step_err_m": 0.0147,
-        "observations_used": 231
+        "pose_shift_rms_m": 1.9454,
+        "pose_shift_max_m": 3.07,
+        "yaw_corr_max_deg": 4.13,
+        "max_kinematic_step_err_m": 0.0089,
+        "observations_used": 1314,
+        "start_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 95,
+          "t_s": 1.1909025708172685,
+          "nose_t_s": 1.0324884689406109,
+          "heads_m": [
+            [
+              1.352485740294541,
+              -4.6261679242339
+            ],
+            [
+              -0.15668213340209244,
+              3.5914607481286844
+            ]
+          ],
+          "width_m": 8.3550588668084,
+          "bearing_sweep_deg": [
+            31.1407546469901,
+            43.448397163068975
+          ],
+          "head_errors_m": [
+            0.005507199152647635,
+            0.004464207026471462
+          ],
+          "median_ray_error_m": 0.005507199152647635,
+          "width_spread_m": 0.13375053597685493,
+          "width_review": false,
+          "world_time_s": 1.1919796890387022
+        },
+        "finish_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 1889,
+          "t_s": 51.42230285979712,
+          "nose_t_s": 51.322741386490485,
+          "heads_m": [
+            [
+              1.9623284704499049,
+              -4.152055898536205
+            ],
+            [
+              1.3412682227130668,
+              4.257405886681347
+            ]
+          ],
+          "width_m": 8.432364042684194,
+          "bearing_sweep_deg": [
+            59.800184365628496,
+            68.47136262891974
+          ],
+          "head_errors_m": [
+            0.005913194344326897,
+            0.005592451561208467
+          ],
+          "median_ray_error_m": 0.005913194344326897,
+          "width_spread_m": 0.14141586183131416,
+          "width_review": false,
+          "world_time_s": 51.42205061134598
+        }
       }
     },
     {
@@ -268,11 +462,17 @@
       "status": "complete",
       "start_wall_iso": "2026-11-21T10:05:05",
       "clock_str": "10:05:05",
-      "elapsed_s": 51.2788,
-      "nose_corrected_s": 51.3647,
+      "timing": {
+        "start_run_t": 1.245377581402991,
+        "end_run_t": 52.4879503075193,
+        "start_source": "pillar_tripods",
+        "finish_source": "pillar_tripods"
+      },
+      "elapsed_s": 51.2426,
+      "nose_corrected_s": 51.2017,
       "covered_s_range": [
         0.0,
-        899.459
+        897.774
       ],
       "primary_camera": "front",
       "clips": [
@@ -280,9 +480,9 @@
           "clip_idx": 0,
           "stamp": "2026-11-21_10-04-38",
           "relpath": "raw/2026-11-21_10-06-05/2026-11-21_10-04-38-front.mp4",
-          "start_run_t": -0.027768,
-          "end_run_t": 32.668832,
-          "clip_pts_start": 27.3007,
+          "start_run_t": -1.490174,
+          "end_run_t": 32.648715,
+          "clip_pts_start": 25.8562,
           "clip_pts_end": 59.9973,
           "files": {
             "front": "raw/2026-11-21_10-06-05/2026-11-21_10-04-38-front.mp4",
@@ -305,10 +505,10 @@
           "clip_idx": 1,
           "stamp": "2026-11-21_10-05-39",
           "relpath": "raw/2026-11-21_10-06-05/2026-11-21_10-05-39-front.mp4",
-          "start_run_t": 33.168851,
-          "end_run_t": 51.416951,
+          "start_run_t": 33.148715,
+          "end_run_t": 52.843159,
           "clip_pts_start": 0.0,
-          "clip_pts_end": 18.2481,
+          "clip_pts_end": 19.6948,
           "files": {
             "front": "raw/2026-11-21_10-06-05/2026-11-21_10-05-39-front.mp4",
             "left_pillar": "raw/2026-11-21_10-06-05/2026-11-21_10-05-39-left_pillar.mp4",
@@ -329,32 +529,90 @@
       ],
       "join_gaps": [
         {
-          "run_t": 32.9188,
+          "run_t": 32.8987,
           "gap_s": 0.5,
           "seq_delta": 18
         }
       ],
       "se2_align": {
-        "dx": -0.6566,
-        "dy": -1.673,
-        "dtheta_deg": -0.4083
+        "dx": -0.8864,
+        "dy": -2.9899,
+        "dtheta_deg": -0.2972
       },
       "fusion_qa": {
-        "raw_jumps_fixed": 22,
+        "raw_jumps_fixed": 23,
         "max_raw_jump_m": 3.449,
-        "cross_track_med_m": 0.3168,
-        "roll_alpha": 0.9325,
+        "cross_track_med_m": 0.3082,
+        "roll_alpha": 0.9254,
         "ax_bias": 0.0012,
         "ay_bias": -0.0725,
         "imu_delay_frames": 2,
         "cone_slam_locked": true
       },
       "cone_slam_qa": {
-        "pose_shift_rms_m": 1.3787,
-        "pose_shift_max_m": 2.9931,
-        "yaw_corr_max_deg": 2.2,
-        "max_kinematic_step_err_m": 0.0159,
-        "observations_used": 167
+        "pose_shift_rms_m": 2.0852,
+        "pose_shift_max_m": 4.29,
+        "yaw_corr_max_deg": 3.868,
+        "max_kinematic_step_err_m": 0.0053,
+        "observations_used": 1137,
+        "start_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 97,
+          "t_s": 1.245377581402991,
+          "nose_t_s": 1.087569886631957,
+          "heads_m": [
+            [
+              1.3579153491226352,
+              -4.637579892901646
+            ],
+            [
+              0.06118853096729564,
+              3.6064856751624443
+            ]
+          ],
+          "width_m": 8.345424946128459,
+          "bearing_sweep_deg": [
+            30.204803615009407,
+            51.76164183735159
+          ],
+          "head_errors_m": [
+            0.010223769502628155,
+            0.006550330841019969
+          ],
+          "median_ray_error_m": 0.010223769502628155,
+          "width_spread_m": 0.13375053597685493,
+          "width_review": false,
+          "world_time_s": 1.2447049000282135
+        },
+        "finish_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 1922,
+          "t_s": 52.4879503075193,
+          "nose_t_s": 52.289294642026846,
+          "heads_m": [
+            [
+              1.6654996115394096,
+              -3.905569278537306
+            ],
+            [
+              1.047450181885025,
+              4.600514594598567
+            ]
+          ],
+          "width_m": 8.528507955927479,
+          "bearing_sweep_deg": [
+            65.82508406820347,
+            61.3145224209945
+          ],
+          "head_errors_m": [
+            0.005598170029540772,
+            0.010317651345329248
+          ],
+          "median_ray_error_m": 0.010317651345329248,
+          "width_spread_m": 0.14141586183131416,
+          "width_review": false,
+          "world_time_s": 52.49367460732996
+        }
       }
     },
     {
@@ -365,11 +623,17 @@
       "status": "complete",
       "start_wall_iso": "2026-11-21T10:17:56",
       "clock_str": "10:17:56",
-      "elapsed_s": 51.557,
-      "nose_corrected_s": 51.6968,
+      "timing": {
+        "start_run_t": 1.1749474570722176,
+        "end_run_t": 52.19056555393481,
+        "start_source": "pillar_tripods",
+        "finish_source": "pillar_tripods"
+      },
+      "elapsed_s": 51.0156,
+      "nose_corrected_s": 51.07,
       "covered_s_range": [
         0.0,
-        899.459
+        897.774
       ],
       "primary_camera": "front",
       "clips": [
@@ -377,9 +641,9 @@
           "clip_idx": 0,
           "stamp": "2026-11-21_10-17-14",
           "relpath": "raw/2026-11-21_10-19-23/2026-11-21_10-17-14-front.mp4",
-          "start_run_t": -0.031391,
-          "end_run_t": 17.940909,
-          "clip_pts_start": 42.0241,
+          "start_run_t": -1.480254,
+          "end_run_t": 17.936413,
+          "clip_pts_start": 40.5802,
           "clip_pts_end": 59.9964,
           "files": {
             "front": "raw/2026-11-21_10-19-23/2026-11-21_10-17-14-front.mp4",
@@ -402,10 +666,10 @@
           "clip_idx": 1,
           "stamp": "2026-11-21_10-18-15",
           "relpath": "raw/2026-11-21_10-19-23/2026-11-21_10-18-15-front.mp4",
-          "start_run_t": 18.440867,
-          "end_run_t": 51.683667,
+          "start_run_t": 18.436413,
+          "end_run_t": 53.158635,
           "clip_pts_start": 0.0,
-          "clip_pts_end": 33.2428,
+          "clip_pts_end": 34.7188,
           "files": {
             "front": "raw/2026-11-21_10-19-23/2026-11-21_10-18-15-front.mp4",
             "left_pillar": "raw/2026-11-21_10-19-23/2026-11-21_10-18-15-left_pillar.mp4",
@@ -426,32 +690,90 @@
       ],
       "join_gaps": [
         {
-          "run_t": 18.1909,
+          "run_t": 18.1864,
           "gap_s": 0.5,
           "seq_delta": 18
         }
       ],
       "se2_align": {
-        "dx": -1.0696,
-        "dy": -1.5388,
-        "dtheta_deg": -0.283
+        "dx": -1.4551,
+        "dy": -2.9383,
+        "dtheta_deg": -0.207
       },
       "fusion_qa": {
         "raw_jumps_fixed": 11,
-        "max_raw_jump_m": 3.165,
-        "cross_track_med_m": 0.3272,
-        "roll_alpha": 0.9405,
+        "max_raw_jump_m": 3.186,
+        "cross_track_med_m": 0.2333,
+        "roll_alpha": 0.9289,
         "ax_bias": 0.1587,
         "ay_bias": 0.0037,
         "imu_delay_frames": 3,
         "cone_slam_locked": true
       },
       "cone_slam_qa": {
-        "pose_shift_rms_m": 0.7942,
-        "pose_shift_max_m": 1.7906,
-        "yaw_corr_max_deg": 1.372,
-        "max_kinematic_step_err_m": 0.015,
-        "observations_used": 266
+        "pose_shift_rms_m": 1.9513,
+        "pose_shift_max_m": 3.1822,
+        "yaw_corr_max_deg": 3.43,
+        "max_kinematic_step_err_m": 0.0063,
+        "observations_used": 1392,
+        "start_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 94,
+          "t_s": 1.1749474570722176,
+          "nose_t_s": 1.0191351346561102,
+          "heads_m": [
+            [
+              1.4978736900379626,
+              -4.7733987776269355
+            ],
+            [
+              0.10324891500298297,
+              3.382139708273324
+            ]
+          ],
+          "width_m": 8.273922060192593,
+          "bearing_sweep_deg": [
+            29.99788507394502,
+            55.00633969734657
+          ],
+          "head_errors_m": [
+            0.007302611138066739,
+            0.006121760746045757
+          ],
+          "median_ray_error_m": 0.007302611138066739,
+          "width_spread_m": 0.13375053597685493,
+          "width_review": false,
+          "world_time_s": 1.1741932703805833
+        },
+        "finish_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 1913,
+          "t_s": 52.19056555393481,
+          "nose_t_s": 52.08918489513559,
+          "heads_m": [
+            [
+              1.5989099766361454,
+              -3.8945429808330405
+            ],
+            [
+              1.1610676429973275,
+              4.481112688171272
+            ]
+          ],
+          "width_m": 8.387092094096165,
+          "bearing_sweep_deg": [
+            65.7352136599854,
+            70.53248273996113
+          ],
+          "head_errors_m": [
+            0.00676647066486652,
+            0.012288522365054677
+          ],
+          "median_ray_error_m": 0.012288522365054677,
+          "width_spread_m": 0.14141586183131416,
+          "width_review": false,
+          "world_time_s": 52.18973932329306
+        }
       }
     },
     {
@@ -462,11 +784,17 @@
       "status": "complete",
       "start_wall_iso": "2026-11-21T10:34:29",
       "clock_str": "10:34:29",
-      "elapsed_s": 50.9063,
-      "nose_corrected_s": 51.0502,
+      "timing": {
+        "start_run_t": 1.0918861935129434,
+        "end_run_t": 51.44667328318053,
+        "start_source": "pillar_tripods",
+        "finish_source": "pillar_tripods"
+      },
+      "elapsed_s": 50.3548,
+      "nose_corrected_s": 50.4131,
       "covered_s_range": [
         0.0,
-        899.459
+        897.774
       ],
       "primary_camera": "front",
       "clips": [
@@ -474,9 +802,9 @@
           "clip_idx": 0,
           "stamp": "2026-11-21_10-34-06",
           "relpath": "raw/2026-11-21_10-36-31/2026-11-21_10-34-06-front.mp4",
-          "start_run_t": -0.023287,
-          "end_run_t": 36.603413,
-          "clip_pts_start": 23.5033,
+          "start_run_t": -1.489077,
+          "end_run_t": 36.566479,
+          "clip_pts_start": 22.0726,
           "clip_pts_end": 60.13,
           "files": {
             "front": "raw/2026-11-21_10-36-31/2026-11-21_10-34-06-front.mp4",
@@ -499,10 +827,10 @@
           "clip_idx": 1,
           "stamp": "2026-11-21_10-35-07",
           "relpath": "raw/2026-11-21_10-36-31/2026-11-21_10-35-07-front.mp4",
-          "start_run_t": 36.964491,
-          "end_run_t": 51.021591,
+          "start_run_t": 36.92759,
+          "end_run_t": 52.42759,
           "clip_pts_start": 0.0,
-          "clip_pts_end": 14.0571,
+          "clip_pts_end": 15.4982,
           "files": {
             "front": "raw/2026-11-21_10-36-31/2026-11-21_10-35-07-front.mp4",
             "left_pillar": "raw/2026-11-21_10-36-31/2026-11-21_10-35-07-left_pillar.mp4",
@@ -523,32 +851,90 @@
       ],
       "join_gaps": [
         {
-          "run_t": 36.784,
+          "run_t": 36.747,
           "gap_s": 0.3611,
           "seq_delta": 13
         }
       ],
       "se2_align": {
-        "dx": -0.4627,
-        "dy": -1.053,
-        "dtheta_deg": -0.5082
+        "dx": -0.7039,
+        "dy": -2.2011,
+        "dtheta_deg": -0.3114
       },
       "fusion_qa": {
         "raw_jumps_fixed": 18,
-        "max_raw_jump_m": 3.166,
-        "cross_track_med_m": 0.2332,
-        "roll_alpha": 0.9211,
+        "max_raw_jump_m": 3.15,
+        "cross_track_med_m": 0.2596,
+        "roll_alpha": 0.9231,
         "ax_bias": 0.17,
         "ay_bias": 0.005,
         "imu_delay_frames": 2,
         "cone_slam_locked": true
       },
       "cone_slam_qa": {
-        "pose_shift_rms_m": 0.4418,
-        "pose_shift_max_m": 0.8946,
-        "yaw_corr_max_deg": 2.111,
-        "max_kinematic_step_err_m": 0.016,
-        "observations_used": 267
+        "pose_shift_rms_m": 1.8061,
+        "pose_shift_max_m": 3.2361,
+        "yaw_corr_max_deg": 3.222,
+        "max_kinematic_step_err_m": 0.009,
+        "observations_used": 1386,
+        "start_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 92,
+          "t_s": 1.0918861935129434,
+          "nose_t_s": 0.9344562078698251,
+          "heads_m": [
+            [
+              1.322189951030164,
+              -4.742022245577791
+            ],
+            [
+              -0.26726354649745143,
+              3.3444966445833484
+            ]
+          ],
+          "width_m": 8.241246882707477,
+          "bearing_sweep_deg": [
+            30.70362751730614,
+            54.66723754907499
+          ],
+          "head_errors_m": [
+            0.01113571683549977,
+            0.012785168182837148
+          ],
+          "median_ray_error_m": 0.012785168182837148,
+          "width_spread_m": 0.13375053597685493,
+          "width_review": false,
+          "world_time_s": 1.0920817174119346
+        },
+        "finish_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 1891,
+          "t_s": 51.44667328318053,
+          "nose_t_s": 51.34755381034387,
+          "heads_m": [
+            [
+              2.1109830883609906,
+              -4.218869863875173
+            ],
+            [
+              1.4580057856417699,
+              4.152770062728476
+            ]
+          ],
+          "width_m": 8.397067012866506,
+          "bearing_sweep_deg": [
+            68.79045640126877,
+            69.11510927230006
+          ],
+          "head_errors_m": [
+            0.006067652165900661,
+            0.005558636587232435
+          ],
+          "median_ray_error_m": 0.006067652165900661,
+          "width_spread_m": 0.14141586183131416,
+          "width_review": false,
+          "world_time_s": 51.446425279005666
+        }
       }
     },
     {
@@ -559,11 +945,17 @@
       "status": "complete",
       "start_wall_iso": "2026-11-21T12:37:27",
       "clock_str": "12:37:27",
-      "elapsed_s": 51.0309,
-      "nose_corrected_s": 51.1556,
+      "timing": {
+        "start_run_t": 1.0549107074127548,
+        "end_run_t": 51.54781824936389,
+        "start_source": "pillar_tripods",
+        "finish_source": "pillar_tripods"
+      },
+      "elapsed_s": 50.4929,
+      "nose_corrected_s": 50.5494,
       "covered_s_range": [
         0.0,
-        899.459
+        897.774
       ],
       "primary_camera": "front",
       "clips": [
@@ -571,9 +963,9 @@
           "clip_idx": 0,
           "stamp": "2026-11-21_12-36-48",
           "relpath": "raw/2026-11-21_12-38-44/2026-11-21_12-36-48-front.mp4",
-          "start_run_t": -0.024,
-          "end_run_t": 21.0898,
-          "clip_pts_start": 39.0862,
+          "start_run_t": -1.484679,
+          "end_run_t": 21.15421,
+          "clip_pts_start": 37.5549,
           "clip_pts_end": 60.2,
           "files": {
             "front": "raw/2026-11-21_12-38-44/2026-11-21_12-36-48-front.mp4",
@@ -596,10 +988,10 @@
           "clip_idx": 1,
           "stamp": "2026-11-21_12-37-49",
           "relpath": "raw/2026-11-21_12-38-44/2026-11-21_12-37-49-front.mp4",
-          "start_run_t": 21.395391,
-          "end_run_t": 51.040591,
+          "start_run_t": 21.459765,
+          "end_run_t": 52.598654,
           "clip_pts_start": 0.0,
-          "clip_pts_end": 29.6452,
+          "clip_pts_end": 31.146,
           "files": {
             "front": "raw/2026-11-21_12-38-44/2026-11-21_12-37-49-front.mp4",
             "left_pillar": "raw/2026-11-21_12-38-44/2026-11-21_12-37-49-left_pillar.mp4",
@@ -620,32 +1012,90 @@
       ],
       "join_gaps": [
         {
-          "run_t": 21.2426,
+          "run_t": 21.307,
           "gap_s": 0.3056,
           "seq_delta": 11
         }
       ],
       "se2_align": {
-        "dx": 0.0,
-        "dy": 0.0,
-        "dtheta_deg": 0.0
+        "dx": 0.0801,
+        "dy": -1.6311,
+        "dtheta_deg": -0.0265
       },
       "fusion_qa": {
         "raw_jumps_fixed": 28,
-        "max_raw_jump_m": 4.059,
-        "cross_track_med_m": 0.2233,
-        "roll_alpha": 0.9098,
+        "max_raw_jump_m": 4.038,
+        "cross_track_med_m": 0.219,
+        "roll_alpha": 0.912,
         "ax_bias": 0.1125,
         "ay_bias": 0.0175,
         "imu_delay_frames": 3,
         "cone_slam_locked": true
       },
       "cone_slam_qa": {
-        "pose_shift_rms_m": 0.841,
-        "pose_shift_max_m": 1.4987,
-        "yaw_corr_max_deg": 1.709,
-        "max_kinematic_step_err_m": 0.0113,
-        "observations_used": 280
+        "pose_shift_rms_m": 1.989,
+        "pose_shift_max_m": 3.1779,
+        "yaw_corr_max_deg": 3.859,
+        "max_kinematic_step_err_m": 0.0073,
+        "observations_used": 1301,
+        "start_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 90,
+          "t_s": 1.0549107074127548,
+          "nose_t_s": 0.8988037056867798,
+          "heads_m": [
+            [
+              1.4782201787177716,
+              -4.679720860690424
+            ],
+            [
+              -0.04422975839318501,
+              3.547606333624616
+            ]
+          ],
+          "width_m": 8.367004635670101,
+          "bearing_sweep_deg": [
+            29.271860495923626,
+            54.9141951305745
+          ],
+          "head_errors_m": [
+            0.00606221153362882,
+            0.009439828701670927
+          ],
+          "median_ray_error_m": 0.009439828701670927,
+          "width_spread_m": 0.13375053597685493,
+          "width_review": false,
+          "world_time_s": 1.0547864598459682
+        },
+        "finish_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 1897,
+          "t_s": 51.54781824936389,
+          "nose_t_s": 51.44821371502638,
+          "heads_m": [
+            [
+              1.5007405371282667,
+              -3.9143386071079553
+            ],
+            [
+              1.350481741540236,
+              4.476179024947665
+            ]
+          ],
+          "width_m": 8.39186295404589,
+          "bearing_sweep_deg": [
+            65.82452991526262,
+            71.27557488434213
+          ],
+          "head_errors_m": [
+            0.012948671375191734,
+            0.009246297560216
+          ],
+          "median_ray_error_m": 0.012948671375191734,
+          "width_spread_m": 0.14141586183131416,
+          "width_review": false,
+          "world_time_s": 51.54658175688831
+        }
       }
     },
     {
@@ -656,11 +1106,17 @@
       "status": "complete",
       "start_wall_iso": "2026-11-21T12:50:20",
       "clock_str": "12:50:20",
-      "elapsed_s": 50.1228,
-      "nose_corrected_s": 50.2465,
+      "timing": {
+        "start_run_t": 1.1220975723306503,
+        "end_run_t": 50.76063172195139,
+        "start_source": "pillar_tripods",
+        "finish_source": "pillar_tripods"
+      },
+      "elapsed_s": 49.6385,
+      "nose_corrected_s": 49.6887,
       "covered_s_range": [
         0.0,
-        899.459
+        897.774
       ],
       "primary_camera": "front",
       "clips": [
@@ -668,9 +1124,9 @@
           "clip_idx": 0,
           "stamp": "2026-11-21_12-49-25",
           "relpath": "raw/2026-11-21_12-51-53/2026-11-21_12-49-25-front.mp4",
-          "start_run_t": -0.012779,
-          "end_run_t": 4.844821,
-          "clip_pts_start": 55.3521,
+          "start_run_t": -1.472991,
+          "end_run_t": 4.860343,
+          "clip_pts_start": 53.8765,
           "clip_pts_end": 60.2097,
           "files": {
             "front": "raw/2026-11-21_12-51-53/2026-11-21_12-49-25-front.mp4",
@@ -693,10 +1149,10 @@
           "clip_idx": 1,
           "stamp": "2026-11-21_12-50-26",
           "relpath": "raw/2026-11-21_12-51-53/2026-11-21_12-50-26-front.mp4",
-          "start_run_t": 5.12258,
-          "end_run_t": 50.26388,
+          "start_run_t": 5.13812,
+          "end_run_t": 51.749231,
           "clip_pts_start": 0.0,
-          "clip_pts_end": 45.1413,
+          "clip_pts_end": 46.6107,
           "files": {
             "front": "raw/2026-11-21_12-51-53/2026-11-21_12-50-26-front.mp4",
             "left_pillar": "raw/2026-11-21_12-51-53/2026-11-21_12-50-26-left_pillar.mp4",
@@ -717,32 +1173,90 @@
       ],
       "join_gaps": [
         {
-          "run_t": 4.9837,
+          "run_t": 4.9992,
           "gap_s": 0.2778,
           "seq_delta": 10
         }
       ],
       "se2_align": {
-        "dx": 0.0355,
-        "dy": 0.2776,
-        "dtheta_deg": -0.2942
+        "dx": -0.2276,
+        "dy": -1.1232,
+        "dtheta_deg": -0.2288
       },
       "fusion_qa": {
         "raw_jumps_fixed": 16,
         "max_raw_jump_m": 3.722,
-        "cross_track_med_m": 0.2265,
-        "roll_alpha": 0.9203,
+        "cross_track_med_m": 0.1852,
+        "roll_alpha": 0.9172,
         "ax_bias": 0.15,
         "ay_bias": 0.0225,
-        "imu_delay_frames": 2,
+        "imu_delay_frames": 3,
         "cone_slam_locked": true
       },
       "cone_slam_qa": {
-        "pose_shift_rms_m": 0.4696,
-        "pose_shift_max_m": 0.7791,
-        "yaw_corr_max_deg": 1.958,
-        "max_kinematic_step_err_m": 0.014,
-        "observations_used": 227
+        "pose_shift_rms_m": 1.7727,
+        "pose_shift_max_m": 3.14,
+        "yaw_corr_max_deg": 3.772,
+        "max_kinematic_step_err_m": 0.0075,
+        "observations_used": 1378,
+        "start_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 92,
+          "t_s": 1.1220975723306503,
+          "nose_t_s": 0.9667196889621686,
+          "heads_m": [
+            [
+              1.4584002054815839,
+              -4.78356306137141
+            ],
+            [
+              -0.0022666624661115825,
+              3.463074681602939
+            ]
+          ],
+          "width_m": 8.374997418684332,
+          "bearing_sweep_deg": [
+            28.45805059040135,
+            54.82741654049928
+          ],
+          "head_errors_m": [
+            0.0031537630473212896,
+            0.013135889922747612
+          ],
+          "median_ray_error_m": 0.013135889922747612,
+          "width_spread_m": 0.13375053597685493,
+          "width_review": false,
+          "world_time_s": 1.1225513958959905
+        },
+        "finish_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 1869,
+          "t_s": 50.76063172195139,
+          "nose_t_s": 50.655417842314506,
+          "heads_m": [
+            [
+              1.685152618010627,
+              -4.050877729341213
+            ],
+            [
+              1.3044648997765333,
+              4.360053263927035
+            ]
+          ],
+          "width_m": 8.419541751920628,
+          "bearing_sweep_deg": [
+            60.32990066147166,
+            68.84292408093518
+          ],
+          "head_errors_m": [
+            0.006147430874960738,
+            0.007272585449006774
+          ],
+          "median_ray_error_m": 0.007272585449006774,
+          "width_spread_m": 0.14141586183131416,
+          "width_review": false,
+          "world_time_s": 50.75920006775111
+        }
       }
     },
     {
@@ -753,11 +1267,17 @@
       "status": "complete",
       "start_wall_iso": "2026-11-21T12:57:31",
       "clock_str": "12:57:31",
-      "elapsed_s": 50.9109,
-      "nose_corrected_s": 51.0268,
+      "timing": {
+        "start_run_t": 1.0210759474994184,
+        "end_run_t": 51.45683298204188,
+        "start_source": "pillar_tripods",
+        "finish_source": "pillar_tripods"
+      },
+      "elapsed_s": 50.4358,
+      "nose_corrected_s": 50.482,
       "covered_s_range": [
         0.0,
-        899.459
+        897.774
       ],
       "primary_camera": "front",
       "clips": [
@@ -765,9 +1285,9 @@
           "clip_idx": 0,
           "stamp": "2026-11-21_12-56-34",
           "relpath": "raw/2026-11-21_12-59-04/2026-11-21_12-56-34-front.mp4",
-          "start_run_t": -0.017878,
-          "end_run_t": 2.119622,
-          "clip_pts_start": 57.3856,
+          "start_run_t": -1.5,
+          "end_run_t": 2.055556,
+          "clip_pts_start": 55.965,
           "clip_pts_end": 59.5231,
           "files": {
             "front": "raw/2026-11-21_12-59-04/2026-11-21_12-56-34-front.mp4",
@@ -790,10 +1310,10 @@
           "clip_idx": 1,
           "stamp": "2026-11-21_12-57-34",
           "relpath": "raw/2026-11-21_12-59-04/2026-11-21_12-57-34-front.mp4",
-          "start_run_t": 2.591852,
-          "end_run_t": 51.040552,
+          "start_run_t": 2.527778,
+          "end_run_t": 52.416667,
           "clip_pts_start": 0.0,
-          "clip_pts_end": 48.4487,
+          "clip_pts_end": 49.8933,
           "files": {
             "front": "raw/2026-11-21_12-59-04/2026-11-21_12-57-34-front.mp4",
             "left_pillar": "raw/2026-11-21_12-59-04/2026-11-21_12-57-34-left_pillar.mp4",
@@ -814,32 +1334,90 @@
       ],
       "join_gaps": [
         {
-          "run_t": 2.3557,
+          "run_t": 2.2917,
           "gap_s": 0.4722,
           "seq_delta": 17
         }
       ],
       "se2_align": {
-        "dx": 0.5553,
-        "dy": 1.0358,
-        "dtheta_deg": -0.2496
+        "dx": 0.0,
+        "dy": 0.0,
+        "dtheta_deg": 0.0
       },
       "fusion_qa": {
         "raw_jumps_fixed": 17,
-        "max_raw_jump_m": 5.05,
-        "cross_track_med_m": 0.2304,
-        "roll_alpha": 0.9346,
+        "max_raw_jump_m": 5.055,
+        "cross_track_med_m": 0.177,
+        "roll_alpha": 0.9219,
         "ax_bias": 0.1425,
         "ay_bias": 0.0262,
         "imu_delay_frames": 2,
         "cone_slam_locked": true
       },
       "cone_slam_qa": {
-        "pose_shift_rms_m": 0.6582,
-        "pose_shift_max_m": 1.1296,
-        "yaw_corr_max_deg": 0.929,
-        "max_kinematic_step_err_m": 0.0105,
-        "observations_used": 282
+        "pose_shift_rms_m": 1.6314,
+        "pose_shift_max_m": 3.4884,
+        "yaw_corr_max_deg": 2.998,
+        "max_kinematic_step_err_m": 0.007,
+        "observations_used": 1296,
+        "start_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 90,
+          "t_s": 1.0210759474994184,
+          "nose_t_s": 0.8682140663686027,
+          "heads_m": [
+            [
+              1.258682676690634,
+              -4.745840327164411
+            ],
+            [
+              -0.335614823287976,
+              3.4437133969906415
+            ]
+          ],
+          "width_m": 8.343295195500394,
+          "bearing_sweep_deg": [
+            30.292726175680343,
+            47.899742026293836
+          ],
+          "head_errors_m": [
+            0.0063439475096612186,
+            0.008368582452444429
+          ],
+          "median_ray_error_m": 0.008368582452444429,
+          "width_spread_m": 0.13375053597685493,
+          "width_review": false,
+          "world_time_s": 1.0207510095517969
+        },
+        "finish_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 1888,
+          "t_s": 51.45683298204188,
+          "nose_t_s": 51.35017689934164,
+          "heads_m": [
+            [
+              1.717845616190325,
+              -4.010819134249489
+            ],
+            [
+              1.2552752780113954,
+              4.395412161784201
+            ]
+          ],
+          "width_m": 8.418948623205823,
+          "bearing_sweep_deg": [
+            58.99720478190469,
+            68.20660932497734
+          ],
+          "head_errors_m": [
+            0.0073333150881459835,
+            0.009293996874182309
+          ],
+          "median_ray_error_m": 0.009293996874182309,
+          "width_spread_m": 0.14141586183131416,
+          "width_review": false,
+          "world_time_s": 51.45588742391534
+        }
       }
     },
     {
@@ -850,11 +1428,17 @@
       "status": "complete",
       "start_wall_iso": "2026-11-21T13:08:10",
       "clock_str": "13:08:10",
-      "elapsed_s": 50.3163,
-      "nose_corrected_s": 50.4265,
+      "timing": {
+        "start_run_t": 0.9395824893474348,
+        "end_run_t": 50.72507239645968,
+        "start_source": "pillar_tripods",
+        "finish_source": "pillar_tripods"
+      },
+      "elapsed_s": 49.7855,
+      "nose_corrected_s": 49.8358,
       "covered_s_range": [
         0.0,
-        899.459
+        897.774
       ],
       "primary_camera": "front",
       "clips": [
@@ -862,9 +1446,9 @@
           "clip_idx": 0,
           "stamp": "2026-11-21_13-07-12",
           "relpath": "raw/2026-11-21_13-10-05/2026-11-21_13-07-12-front.mp4",
-          "start_run_t": -0.007222,
-          "end_run_t": 1.441978,
-          "clip_pts_start": 58.3852,
+          "start_run_t": -1.477887,
+          "end_run_t": 1.43878,
+          "clip_pts_start": 56.9146,
           "clip_pts_end": 59.8344,
           "files": {
             "front": "raw/2026-11-21_13-10-05/2026-11-21_13-07-12-front.mp4",
@@ -887,10 +1471,10 @@
           "clip_idx": 1,
           "stamp": "2026-11-21_13-08-12",
           "relpath": "raw/2026-11-21_13-10-05/2026-11-21_13-08-12-front.mp4",
-          "start_run_t": 1.60865,
-          "end_run_t": 50.30995,
+          "start_run_t": 1.605447,
+          "end_run_t": 51.744336,
           "clip_pts_start": 0.0,
-          "clip_pts_end": 48.7013,
+          "clip_pts_end": 50.1387,
           "files": {
             "front": "raw/2026-11-21_13-10-05/2026-11-21_13-08-12-front.mp4",
             "left_pillar": "raw/2026-11-21_13-10-05/2026-11-21_13-08-12-left_pillar.mp4",
@@ -911,32 +1495,90 @@
       ],
       "join_gaps": [
         {
-          "run_t": 1.5253,
+          "run_t": 1.5221,
           "gap_s": 0.1667,
           "seq_delta": 6
         }
       ],
       "se2_align": {
-        "dx": 0.8272,
-        "dy": 0.3851,
-        "dtheta_deg": 0.3197
+        "dx": 0.5155,
+        "dy": -0.6988,
+        "dtheta_deg": 0.3524
       },
       "fusion_qa": {
         "raw_jumps_fixed": 14,
-        "max_raw_jump_m": 5.286,
-        "cross_track_med_m": 0.2895,
-        "roll_alpha": 0.9193,
+        "max_raw_jump_m": 5.304,
+        "cross_track_med_m": 0.2669,
+        "roll_alpha": 0.9124,
         "ax_bias": 0.1425,
         "ay_bias": 0.025,
         "imu_delay_frames": 3,
         "cone_slam_locked": true
       },
       "cone_slam_qa": {
-        "pose_shift_rms_m": 1.2735,
-        "pose_shift_max_m": 2.8782,
-        "yaw_corr_max_deg": 2.2,
-        "max_kinematic_step_err_m": 0.0193,
-        "observations_used": 282
+        "pose_shift_rms_m": 2.3789,
+        "pose_shift_max_m": 4.2785,
+        "yaw_corr_max_deg": 3.488,
+        "max_kinematic_step_err_m": 0.0079,
+        "observations_used": 1330,
+        "start_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 86,
+          "t_s": 0.9395824893474348,
+          "nose_t_s": 0.783735116660452,
+          "heads_m": [
+            [
+              1.2302262564583761,
+              -4.715361388450439
+            ],
+            [
+              -0.1523466656905435,
+              3.5364086002501174
+            ]
+          ],
+          "width_m": 8.366792445822865,
+          "bearing_sweep_deg": [
+            29.634397603028216,
+            60.28815540895321
+          ],
+          "head_errors_m": [
+            0.002024009025519913,
+            0.012641680270651712
+          ],
+          "median_ray_error_m": 0.012641680270651712,
+          "width_spread_m": 0.13375053597685493,
+          "width_review": false,
+          "world_time_s": 0.9379045871493654
+        },
+        "finish_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 1872,
+          "t_s": 50.72507239645968,
+          "nose_t_s": 50.619529316697545,
+          "heads_m": [
+            [
+              1.5700137797616054,
+              -3.95565865023625
+            ],
+            [
+              1.2258881151327297,
+              4.441254395169734
+            ]
+          ],
+          "width_m": 8.403961635155499,
+          "bearing_sweep_deg": [
+            61.844807488997326,
+            68.38880048248498
+          ],
+          "head_errors_m": [
+            0.027098360549432043,
+            0.014806176567901508
+          ],
+          "median_ray_error_m": 0.027098360549432043,
+          "width_spread_m": 0.14141586183131416,
+          "width_review": false,
+          "world_time_s": 50.72561551852978
+        }
       }
     },
     {
@@ -947,11 +1589,17 @@
       "status": "complete",
       "start_wall_iso": "2026-11-21T13:17:35",
       "clock_str": "13:17:35",
-      "elapsed_s": 50.5121,
-      "nose_corrected_s": 50.6386,
+      "timing": {
+        "start_run_t": 1.1518063717351708,
+        "end_run_t": 51.163427424063705,
+        "start_source": "pillar_tripods",
+        "finish_source": "pillar_tripods"
+      },
+      "elapsed_s": 50.0116,
+      "nose_corrected_s": 50.0595,
       "covered_s_range": [
         0.0,
-        899.459
+        897.774
       ],
       "primary_camera": "front",
       "clips": [
@@ -959,9 +1607,9 @@
           "clip_idx": 0,
           "stamp": "2026-11-21_13-16-47",
           "relpath": "raw/2026-11-21_13-19-02/2026-11-21_13-16-47-front.mp4",
-          "start_run_t": -0.026366,
-          "end_run_t": 11.390034,
-          "clip_pts_start": 48.3604,
+          "start_run_t": -1.47448,
+          "end_run_t": 11.386631,
+          "clip_pts_start": 46.9124,
           "clip_pts_end": 59.7768,
           "files": {
             "front": "raw/2026-11-21_13-19-02/2026-11-21_13-16-47-front.mp4",
@@ -984,10 +1632,10 @@
           "clip_idx": 1,
           "stamp": "2026-11-21_13-17-47",
           "relpath": "raw/2026-11-21_13-19-02/2026-11-21_13-17-47-front.mp4",
-          "start_run_t": 11.612248,
-          "end_run_t": 50.748548,
+          "start_run_t": 11.608853,
+          "end_run_t": 52.219964,
           "clip_pts_start": 0.0,
-          "clip_pts_end": 39.1363,
+          "clip_pts_end": 40.6114,
           "files": {
             "front": "raw/2026-11-21_13-19-02/2026-11-21_13-17-47-front.mp4",
             "left_pillar": "raw/2026-11-21_13-19-02/2026-11-21_13-17-47-left_pillar.mp4",
@@ -1008,64 +1656,161 @@
       ],
       "join_gaps": [
         {
-          "run_t": 11.5011,
+          "run_t": 11.4977,
           "gap_s": 0.2222,
           "seq_delta": 8
         }
       ],
       "se2_align": {
-        "dx": 1.9564,
-        "dy": -0.8304,
-        "dtheta_deg": -0.2664
+        "dx": 1.6824,
+        "dy": -2.0184,
+        "dtheta_deg": -0.2232
       },
       "fusion_qa": {
         "raw_jumps_fixed": 15,
-        "max_raw_jump_m": 5.59,
-        "cross_track_med_m": 0.4451,
-        "roll_alpha": 0.9231,
+        "max_raw_jump_m": 5.624,
+        "cross_track_med_m": 0.3394,
+        "roll_alpha": 0.9109,
         "ax_bias": 0.14,
         "ay_bias": 0.0187,
         "imu_delay_frames": 3,
         "cone_slam_locked": true
       },
       "cone_slam_qa": {
-        "pose_shift_rms_m": 1.0758,
-        "pose_shift_max_m": 1.7284,
-        "yaw_corr_max_deg": 1.411,
-        "max_kinematic_step_err_m": 0.0119,
-        "observations_used": 258
+        "pose_shift_rms_m": 2.2825,
+        "pose_shift_max_m": 3.9002,
+        "yaw_corr_max_deg": 3.325,
+        "max_kinematic_step_err_m": 0.0072,
+        "observations_used": 1336,
+        "start_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 93,
+          "t_s": 1.1518063717351708,
+          "nose_t_s": 0.9973918527958834,
+          "heads_m": [
+            [
+              1.530351411623433,
+              -4.6514013943662995
+            ],
+            [
+              0.013814498871807537,
+              3.576281513132559
+            ]
+          ],
+          "width_m": 8.366280549568433,
+          "bearing_sweep_deg": [
+            31.049673016258073,
+            52.86893458900864
+          ],
+          "head_errors_m": [
+            0.009835413122762482,
+            0.008191936265377286
+          ],
+          "median_ray_error_m": 0.009835413122762482,
+          "width_spread_m": 0.13375053597685493,
+          "width_review": false,
+          "world_time_s": 1.152945646554463
+        },
+        "finish_gate": {
+          "source": "pillar_tripods",
+          "sample_idx": 1885,
+          "t_s": 51.163427424063705,
+          "nose_t_s": 51.056848995634084,
+          "heads_m": [
+            [
+              1.9870610196401977,
+              -3.8119508313385646
+            ],
+            [
+              1.6252883989486422,
+              4.5910004498119115
+            ]
+          ],
+          "width_m": 8.41073538178859,
+          "bearing_sweep_deg": [
+            65.34975956732829,
+            62.509220990046494
+          ],
+          "head_errors_m": [
+            0.01754952938378207,
+            0.005217880766494293
+          ],
+          "median_ray_error_m": 0.01754952938378207,
+          "width_spread_m": 0.14141586183131416,
+          "width_review": false,
+          "world_time_s": 51.16216959212409
+        }
       }
     }
   ],
+  "trajectory_files": {
+    "reference": "d8c9d8fa77ece3fdd91ad29ac34f82a45edc0f0df5e0743b63be9746d8d78810",
+    "runs": {
+      "run_01": "eed42decca6d4a88ec34c3305e6879c30dd88d6cd3e1c36af22d3427eef18a2b",
+      "run_02": "a9ef765b2f62777c3437adfb3733a4a987629dfbaf1416cfc6f3c1cfe0998f46",
+      "run_03": "f7928dff534add49bab4b632eb6d49b192de981c9f7514e47044fb71c7239d67",
+      "run_04": "6bddc87b3f5353926581f7fb3b95eed540e0f0529d7e7ca2aecd4087f78c9a85",
+      "run_05": "1a477c6c651ec97df172be76d68d6ba65e07ffa6aa280b8fdae516812ee6c4f4",
+      "run_06": "cbc19a3e7aed641d4317e2a46052f9baff19b5110225532f78abfb249d556254",
+      "run_07": "246632abfbb29773461287e1dada8915f4351e814ca2cda7204afc088bae4661",
+      "run_08": "16b0f324e59ec7fd5bd4a72b14a62d5727ce36bcb48bd7ed74423d7869f1df9c",
+      "run_09": "0f012c7d30cc4d7c8e539b0abf098dcad0bdb2bd05efd22177cc32043c3d92f2",
+      "run_10": "4d11796934497308ab7a584ddfc07fe54a993495ca05b5dc35695b927523f609",
+      "run_11": "a020e5a8a195769e762c1b05bd1296c053185c86a5763d6ccbf297a5aca63e05"
+    }
+  },
   "cone_slam_qa": {
     "status": "locked",
     "runs_optimized": 11,
-    "cones_total": 88,
-    "cones_active": 83,
-    "observations_total": 2811,
-    "iterations": 4,
-    "heldout_reproj_before_m": 1.2804,
-    "heldout_reproj_after_m": 0.8873,
-    "heldout_reproj_p90_before_m": 2.6802,
-    "heldout_reproj_p90_after_m": 2.1458,
-    "heldout_obs_count": 507,
-    "reproj_med_before_m": 1.1002,
-    "reproj_med_after_m": 0.5939,
-    "side_cam_lat_before_m": 0.5421,
-    "side_cam_lat_after_m": 0.2954,
-    "side_cam_obs_count": 718,
-    "cone_scatter_before_m": 0.9506,
-    "cone_scatter_after_m": 0.4386,
-    "cone_scatter_p90_before_m": 1.3624,
-    "cone_scatter_p90_after_m": 0.9353,
-    "multi_run_cones": 83,
-    "pose_shift_rms_m": 0.8769,
-    "pose_shift_max_m": 2.9931,
-    "max_kinematic_step_err_m": 0.0193,
-    "cross_track_med_m": 0.2895,
+    "cones_total": 105,
+    "cones_active": 105,
+    "observations_total": 14633,
+    "iterations": 7,
+    "heldout_reproj_before_m": 1.6393,
+    "heldout_reproj_after_m": 0.5487,
+    "heldout_reproj_p90_before_m": 4.3048,
+    "heldout_reproj_p90_after_m": 2.802,
+    "heldout_obs_count": 2826,
+    "heldout_side_count": 802,
+    "heldout_side_lat_before_m": 0.6857,
+    "heldout_side_lat_after_m": 0.1086,
+    "reproj_med_before_m": 1.6056,
+    "reproj_med_after_m": 0.5181,
+    "side_cam_lat_before_m": 0.6624,
+    "side_cam_lat_after_m": 0.0691,
+    "side_cam_obs_count": 4215,
+    "cone_scatter_before_m": 0.8626,
+    "cone_scatter_after_m": 0.0872,
+    "cone_scatter_p90_before_m": 1.1605,
+    "cone_scatter_p90_after_m": 0.3061,
+    "multi_run_cones": 105,
+    "pose_shift_rms_m": 1.9511,
+    "pose_shift_max_m": 4.29,
+    "max_kinematic_step_err_m": 0.009,
+    "cross_track_med_m": 0.2596,
+    "beam_observations": {
+      "start_gate": 11,
+      "finish_gate": 10
+    },
     "finish_gate_snapped": false,
     "finish_gate_cones": null,
-    "elapsed_s": 0.83,
+    "elapsed_s": 4.537,
     "vision_refresh": "ok"
+  },
+  "vision_files": {
+    "map": "b6f1379c22b6e561f386be81448d3f91cc4cf4cb737c54a67abe2d9e5f53872f",
+    "clearances": {
+      "run_01": "1a3beb2d03f96b5d14994f9d9e54bc9af198590a9e5cc58b2e978a6978dcd15b",
+      "run_02": "2bcbefc471934a87be0de7aef8e9c019d0842cc5fcbd96d058b9a0c6baaf3d90",
+      "run_03": "f4e39eb75aeaa2c37352a19489b296defbcf3992fd0a84102433a0375e2ed055",
+      "run_04": "0c57d7defa27a956fc4777cbc20a06bd78a953ab427c1360159f3706b84d2f03",
+      "run_05": "0e9e8dd2ead0f5f3827ef17876c02984cdf2976e4679b49609d1f01e30e31ee5",
+      "run_06": "e5ac1b3a48a9701d84981726fae4141da70a64aae0365391a021298d9d4630f5",
+      "run_07": "863cec6f9e172eead7421e72dd3fbacbecd0ab0f2bcf834bc04611165ec972fe",
+      "run_08": "b3d9a05c3029ee75ef0c6082e5cfa21147fdb2148ac95add2be05400abc33efa",
+      "run_09": "bda87e77c875235a93ed178c1db76f88d8963aed98b2151c28de2927a4c65bbd",
+      "run_10": "eb2fb314845c32f14b45ec1a025adf147786e49bc7c0a8b73d96533d5b674a98",
+      "run_11": "cdb9328c08ab0c14873ded257cb8c14c09738c5cc1aee70affd3a9db7ef889aa"
+    }
   }
 }

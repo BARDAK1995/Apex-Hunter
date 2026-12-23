@@ -59,7 +59,7 @@ function draw() {
 
   // 1. Concentric G-Rings & Crosshair Axes
   ctx.save();
-  ctx.font = "10px Consolas, monospace";
+  ctx.font = "12px Consolas, monospace";
   ctx.fillStyle = inkDim;
   for (const ring of [0.5, 1.0, 1.25, 1.5]) {
     const r = (ring / maxG) * radius;
@@ -68,7 +68,7 @@ function draw() {
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.fillText(`${ring.toFixed(ring === 1.25 ? 2 : 1)}g`, cx + 3, cy - r + 10);
+    ctx.fillText(`${ring.toFixed(ring === 1.25 ? 2 : 1)}g`, cx + 3, cy - r + 12);
   }
 
   // Event auto-calibrated grip envelope ring

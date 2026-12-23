@@ -1,9 +1,9 @@
 /**
  * High-Precision Interactive Course Map (HiDPI Canvas 2D)
- * - Mouse-wheel zoom + drag pan + Fit / Segment / Follow-Car camera modes
+ * - Wheel and pinch zoom, drag pan, and Fit / Segment / Follow-Car camera modes
  * - Mapped cones (upright, pointer with direction arrow, start/finish gates, corridor boundaries)
  * - Clickable cones -> Camera Evidence Popover + Jump Video
- * - True-scale Tesla Model 3 oriented footprint (4.720m x 1.849m + 2.089m mirrors)
+ * - True-scale Tesla Model 3 oriented footprint (4.720 m x 1.849 m)
  * - Live left/right car-to-cone clearance whiskers ("how much room there is")
  * - Multi-run racing lines colored by Speed / Time Delta / Braking & Regen / Lateral G / Clearance
  * - Interactive Start/Finish Gate Tuner (drag or drop at cursor -> Save & Recompute)
@@ -14,37 +14,40 @@ import {
   clamp,
   deltaAtDist,
   fmtDist,
-  fmtGapDist,
-  fmtNum,
   fmtRoom,
   fmtSpeed,
+  followProcessing,
   getActiveSegment,
   getRunA,
   getRunB,
   getRunBMatchState,
   getSegments,
   getSyncAnchor,
+  hasGap,
+  hasLocalClip,
+  isGapStep,
+  isMetric,
+  M_TO_FT,
   OPTIMAL_ID,
   pinSyncHere,
+  roomUnit,
   sampleAtDist,
   setCursorDist,
   setSegment,
   showToast,
   state,
-  loadEvents,
 } from "./store.js";
 
 // Tesla Model 3 dimensions (meters)
 const CAR_LENGTH_M = 4.720;
-const CAR_HALF_L = CAR_LENGTH_M / 2;
-const CAR_HALF_W = 1.849 / 2;
-const MIRROR_HALF_W = 2.089 / 2;
 
 let canvas, ctx;
 let cam = { cx: 0, cy: 0, scale: 2.0, userTransformed: false };
 let dragging = false;
 let dragMoved = false;
 let dragStart = { x: 0, y: 0, cx: 0, cy: 0 };
+let pinch = null; // { span, scale, world } at the moment the second finger lands
+const pointers = new Map(); // pressed pointers by id, in canvas pixels
 let draggingGate = null; // "start_gate" | "finish_gate"
 let screenCones = [];
 let screenSegments = [];
@@ -100,7 +103,7 @@ function getCourseBounds(onlySegment = false) {
   return [xmin, xmax, ymin, ymax];
 }
 
-export function fitMapToBounds(onlySegment = false) {
+function fitMapToBounds(onlySegment = false) {
   if (!canvas) return;
   const W = canvas.clientWidth || 640;
   const H = canvas.clientHeight || 380;
@@ -198,11 +201,11 @@ function updateSlamBadge() {
   const stepMax = pickNum(qa, ["max_kinematic_step_err_m", "max_step_err_m", "kinematic_step_max_m"]);
 
   const parts = ["Visual-Inertial Cone-SLAM Locked"];
-  if (scBefore != null && scAfter != null) parts.push(`Cone scatter: ${scBefore.toFixed(2)}m → ${scAfter.toFixed(2)}m`);
-  if (hoBefore != null && hoAfter != null) parts.push(`Held-out reproj: ${hoBefore.toFixed(2)}m → ${hoAfter.toFixed(2)}m`);
-  if (sideBefore != null && sideAfter != null) parts.push(`Side-cam lat: ${sideBefore.toFixed(2)}m → ${sideAfter.toFixed(2)}m`);
-  if (rmsShift != null) parts.push(`Drift corrected: ${rmsShift.toFixed(2)}m RMS${maxShift != null ? ` (${maxShift.toFixed(2)}m max)` : ""}`);
-  if (stepMax != null) parts.push(`Kinematic step err: ${stepMax.toFixed(3)}m`);
+  if (scBefore != null && scAfter != null) parts.push(`Cone scatter: ${fmtDist(scBefore, 2)} → ${fmtDist(scAfter, 2)}`);
+  if (hoBefore != null && hoAfter != null) parts.push(`Held-out reproj: ${fmtDist(hoBefore, 2)} → ${fmtDist(hoAfter, 2)}`);
+  if (sideBefore != null && sideAfter != null) parts.push(`Side-cam lat: ${fmtDist(sideBefore, 2)} → ${fmtDist(sideAfter, 2)}`);
+  if (rmsShift != null) parts.push(`Drift corrected: ${fmtDist(rmsShift, 2)} RMS${maxShift != null ? ` (${fmtDist(maxShift, 2)} max)` : ""}`);
+  if (stepMax != null) parts.push(`Kinematic step err: ${fmtDist(stepMax, 3)}`);
   el.title = parts.join(" · ");
 }
 
@@ -220,7 +223,8 @@ function updateLegend() {
   } else if (mode === "lat_g") {
     grad = `<span>Lat G: 0g <i class="legend-grad" style="background:linear-gradient(90deg,#38bdf8,#f59e0b,#f43f5e)"></i> 1.25g+</span>`;
   } else {
-    grad = `<span>Room: <b style="color:#f43f5e">&lt;1ft Hit Risk</b> · <b style="color:#10b981">2–4ft Tight</b> · <b style="color:#38bdf8">Open</b></span>`;
+    const [close, tight] = isMetric() ? ["0.3 m", "0.7–1.3 m"] : ["1 ft", "2–4 ft"];
+    grad = `<span>Room: <b style="color:#f43f5e">&lt;${close} Hit Risk</b> · <b style="color:#10b981">${tight} Tight</b> · <b style="color:#38bdf8">Open</b></span>`;
   }
   let diagLegend = "";
   if (state.showRawGps) {
@@ -235,7 +239,26 @@ function updateLegend() {
       diagLegend = `<span><b style="color:#f43f5e">···</b> Raw GPS</span>`;
     }
   }
-  el.innerHTML = `${grad}<span><b style="color:var(--run-b)">- -</b> Run B</span><span><b style="color:var(--cone)">▲</b> Cones</span>${diagLegend}`;
+  const gapLegend = hasGap(getRunA()) || hasGap(getRunB())
+    ? `<span><b style="color:var(--ink-muted)">···</b> Interpolated</span>`
+    : "";
+  el.innerHTML = `${grad}<span><b style="color:var(--run-b)">- -</b> Run B</span>${gapLegend}<span><b style="color:var(--cone)">▲</b> Cones</span>${diagLegend}`;
+}
+
+/** Stroke a run's line, either its measured or its interpolated stretches. */
+function strokeLine(runData, gaps, W, H) {
+  const { x, y } = runData.dist_series;
+  ctx.beginPath();
+  let pen = false;
+  for (let i = 1; i < x.length; i++) {
+    const draws = isGapStep(runData, i) === gaps && [x[i - 1], y[i - 1], x[i], y[i]].every(Number.isFinite);
+    if (draws) {
+      if (!pen) ctx.moveTo(...worldToScreen(x[i - 1], y[i - 1], W, H));
+      ctx.lineTo(...worldToScreen(x[i], y[i], W, H));
+    }
+    pen = draws;
+  }
+  ctx.stroke();
 }
 
 function drawCarFootprint(g, x, y, headingDeg, W, H, style) {
@@ -320,7 +343,7 @@ function drawGateLine(g, gate, label, color, W, H, isDraggable, reservedBoxes = 
     g.stroke();
   }
 
-  g.font = "700 11px Consolas, monospace";
+  g.font = "700 12px Consolas, monospace";
   const tw = g.measureText(label).width + 10;
   const th = 16;
   const topY = Math.max(6, cy - (label === "FINISH" ? 30 : 24));
@@ -370,10 +393,12 @@ function draw() {
   ctx.fillStyle = cssVar("--canvas-bg") || "#0b1117";
   ctx.fillRect(0, 0, W, H);
 
-  // Adaptive metric grid
-  const rawGrid = 70 / Math.max(0.1, cam.scale);
+  // Adaptive grid with round steps in the chosen unit
+  const unitM = isMetric() ? 1 : 1 / M_TO_FT;
+  const rawGrid = 70 / Math.max(0.1, cam.scale) / unitM;
   const pow10 = 10 ** Math.floor(Math.log10(rawGrid));
-  const step = rawGrid / pow10 < 2 ? pow10 : rawGrid / pow10 < 5 ? pow10 * 2 : pow10 * 5;
+  const gridStep = rawGrid / pow10 < 2 ? pow10 : rawGrid / pow10 < 5 ? pow10 * 2 : pow10 * 5;
+  const step = gridStep * unitM;
   const [wLeft, wTop] = screenToWorld(0, 0, W, H);
   const [wRight, wBot] = screenToWorld(W, H, W, H);
 
@@ -485,21 +510,12 @@ function draw() {
 
   // 4. Run B Trajectory (dashed amber/purple reference line)
   if (runB?.dist_series?.x?.length) {
-    const xs = runB.dist_series.x;
-    const ys = runB.dist_series.y;
     ctx.save();
     ctx.strokeStyle = state.runBId === "_optimal" ? cssVar("--optimal") : cssVar("--run-b");
     ctx.globalAlpha = 0.8;
     ctx.lineWidth = 2.2;
     ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    let move = true;
-    for (let i = 0; i < xs.length; i++) {
-      if (!Number.isFinite(xs[i]) || !Number.isFinite(ys[i])) { move = true; continue; }
-      const [sx, sy] = worldToScreen(xs[i], ys[i], W, H);
-      if (move) { ctx.moveTo(sx, sy); move = false; } else ctx.lineTo(sx, sy);
-    }
-    ctx.stroke();
+    strokeLine(runB, false, W, H);
     ctx.restore();
   }
 
@@ -516,6 +532,7 @@ function draw() {
     ctx.lineWidth = 3.4;
     ctx.lineCap = "round";
     for (let i = 1; i < ds.x.length; i++) {
+      if (isGapStep(runA, i)) continue;
       const x0 = ds.x[i - 1], y0 = ds.y[i - 1], x1 = ds.x[i], y1 = ds.y[i];
       if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) continue;
       if (Math.hypot(x1 - x0, y1 - y0) > 15) continue;
@@ -546,6 +563,14 @@ function draw() {
     }
     ctx.restore();
   }
+
+  // 5b. Interpolated stretches of both lines
+  ctx.save();
+  ctx.strokeStyle = cssVar("--ink-muted");
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([2, 3]);
+  for (const run of [runB, runA]) if (hasGap(run)) strokeLine(run, true, W, H);
+  ctx.restore();
 
   // 6. Mapped Cones
   screenCones = [];
@@ -627,7 +652,7 @@ function draw() {
       ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
       ctx.setLineDash([]);
       const lbl = `SYNC ${syncAnchor.shortLabel}`;
-      ctx.font = "700 10.5px Consolas, monospace";
+      ctx.font = "700 12px Consolas, monospace";
       const tw = ctx.measureText(lbl).width + 10;
       const th = 16;
       const boxX = clamp(cx - tw / 2, 6, Math.max(6, W - tw - 6));
@@ -650,7 +675,7 @@ function draw() {
   const segs = getSegments();
   if (runA && segs.length) {
     ctx.save();
-    ctx.font = "600 10.5px Consolas, monospace";
+    ctx.font = "600 12px Consolas, monospace";
     for (let idx = 0; idx < segs.length; idx++) {
       const seg = segs[idx];
       const midD = Number.isFinite(seg.apex_m) ? seg.apex_m : (seg.start_m + seg.end_m) / 2;
@@ -680,7 +705,7 @@ function draw() {
       ctx.stroke();
       ctx.fillStyle = isAct ? "#04131c" : "#eef4f8";
       ctx.textAlign = "center";
-      ctx.fillText(shortTag, bx + tw / 2, by + 11.5);
+      ctx.fillText(shortTag, bx + tw / 2, by + 12);
       screenSegments.push({ id: seg.id, x: bx, y: by, w: tw, h: th });
     }
     ctx.restore();
@@ -706,9 +731,6 @@ function draw() {
   }
 
   // 10. Car Footprints, Ghost Race Tether/Gap Badge & Real-Time Clearance Whiskers
-  const roomHud = document.getElementById("mapRoomHud");
-  if (roomHud) roomHud.hidden = true; // Rendered dynamically on canvas for guaranteed fit
-
   const colB = state.runBId === OPTIMAL_ID ? cssVar("--optimal") : cssVar("--run-b");
   const isGhostSeparated = Boolean(
     matchB && matchB.mode === "ghost" && (matchB.finished || Math.abs(matchB.gapM) >= 0.4)
@@ -782,14 +804,14 @@ function draw() {
     if (matchB.finished) {
       badgeText = `B FINISHED${dtStr}`;
     } else if (matchB.gapM >= 0.4) {
-      badgeText = `B +${fmtGapDist(Math.abs(matchB.gapM), 1)} ahead${dtStr}`;
+      badgeText = `B +${fmtDist(Math.abs(matchB.gapM), 1)} ahead${dtStr}`;
     } else if (matchB.gapM <= -0.4) {
-      badgeText = `B ${fmtGapDist(Math.abs(matchB.gapM), 1)} behind${dtStr}`;
+      badgeText = `B ${fmtDist(Math.abs(matchB.gapM), 1)} behind${dtStr}`;
     }
 
     if (badgeText) {
       ctx.save();
-      ctx.font = "700 11px Consolas, monospace";
+      ctx.font = "700 12px Consolas, monospace";
       const tw = ctx.measureText(badgeText).width + 14;
       const th = 20;
       let px, py;
@@ -857,7 +879,7 @@ function draw() {
       let txt = `Room L: ${lStr} | R: ${rStr}${part}${nearHit ? " ⚠" : ""}`;
 
       ctx.save();
-      ctx.font = "700 11px Consolas, monospace";
+      ctx.font = "700 12px Consolas, monospace";
       const maxAvail = Math.max(110, W - 140);
       if (ctx.measureText(txt).width + 18 > maxAvail) {
         txt = `L:${lStr} R:${rStr}${nearHit ? " ⚠" : ""}`;
@@ -889,7 +911,7 @@ function draw() {
 
   // 11. North Arrow & Scale Bar (clean pill backdrop with explicit baseline spacing)
   ctx.save();
-  ctx.font = "700 11px Consolas, monospace";
+  ctx.font = "700 12px Consolas, monospace";
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
   const scalePx = step * cam.scale;
@@ -918,7 +940,7 @@ function draw() {
     ctx.lineTo(15 + scalePx, 35);
     ctx.stroke();
     ctx.fillStyle = cssVar("--ink-dim");
-    ctx.fillText(`${step} m`, 15, 40);
+    ctx.fillText(`${gridStep} ${roomUnit()}`, 15, 40);
   }
   ctx.restore();
 
@@ -929,7 +951,7 @@ function draw() {
   }
 }
 
-export function scheduleDraw() {
+function scheduleDraw() {
   if (!rafId) rafId = requestAnimationFrame(draw);
 }
 
@@ -946,11 +968,12 @@ function openConePopover(cone) {
 
   pop.hidden = false;
   title.textContent = `Cone #${cone.id} · ${(cone.role || "course").replace(/_/g, " ")}`;
-  const spread = Number.isFinite(cone.spread_m) ? `±${cone.spread_m.toFixed(2)}m` : "—";
+  const spread = Number.isFinite(cone.spread_m) ? `±${fmtDist(cone.spread_m, 2)}` : "—";
   const conf = Number.isFinite(cone.confidence) ? `${Math.round(cone.confidence * 100)}%` : "—";
-  meta.textContent = `Station ${fmtDist(cone.s_m)} · Offset ${fmtNum(cone.d_m, 1)}m · ${cone.support_runs || 1} runs (${cone.sightings_count || 1} sightings) · Spread ${spread} · Conf ${conf}`;
+  meta.textContent = `Station ${fmtDist(cone.s_m)} · Offset ${fmtDist(cone.d_m, 1)} · ${cone.support_runs || 1} runs (${cone.sightings_count || 1} sightings) · Spread ${spread} · Conf ${conf}`;
 
-  if (!state.offline && cone.evidence) {
+  const cached = state.bundle?.local_media?.thumbnails.includes(cone.id);
+  if (!state.offline && (cached || hasLocalClip(cone.evidence?.relpath))) {
     loading.hidden = false;
     loading.textContent = "Extracting camera frame…";
     img.hidden = true;
@@ -960,7 +983,8 @@ function openConePopover(cone) {
   } else {
     img.hidden = true;
     loading.hidden = false;
-    loading.textContent = state.offline ? "Live frame thumbs require local server" : "No camera crop stored";
+    loading.textContent = state.offline ? "Live frame thumbs require local server" :
+      cone.evidence ? "Original camera clip unavailable on this machine" : "No camera crop stored";
   }
 
   jumpBtn.onclick = () => {
@@ -1019,20 +1043,18 @@ function dropGateAtCursor(which) {
 }
 
 async function saveGates(reset = false) {
-  if (!state.eventId) return;
+  const { eventId } = state;
   try {
-    const payload = reset ? { reset: true } : { ...state.draftGates };
-    showToast(reset ? "Resetting gates to auto-detect…" : "Saving gates & recomputing timing…", "info");
-    const res = await apiFetch(`/api/events/${encodeURIComponent(state.eventId)}/gates?recompute=1`, {
+    const { job_id } = await apiFetch(`/api/events/${encodeURIComponent(eventId)}/gates`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(reset ? { reset: true } : state.draftGates),
     });
+    showToast(reset ? "The gates are automatic again." : "Gates saved.", "ok");
     enterGateTune(false);
-    await loadEvents(state.eventId);
-    showToast(res.recomputed ? "Gates saved & analytics recomputed!" : "Gates saved.", "ok");
+    followProcessing(eventId, job_id);
   } catch (err) {
-    showToast(`Gate save failed: ${err.message}`, "err");
+    showToast(err.message, "err", 9000);
   }
 }
 
@@ -1097,46 +1119,74 @@ export function initMapView() {
   document.getElementById("btnCancelGates")?.addEventListener("click", () => enterGateTune(false));
   document.getElementById("btnCloseConePop")?.addEventListener("click", closeConePopover);
 
+  /** Set the scale and keep a world point under a canvas point. */
+  const zoomAbout = (sx, sy, scale, [wx, wy], rect) => {
+    cam.scale = clamp(scale, 0.25, 65);
+    cam.cx = wx - (sx - rect.width / 2) / cam.scale;
+    cam.cy = wy + (sy - rect.height / 2) / cam.scale;
+    cam.userTransformed = true;
+    scheduleDraw();
+  };
+
   // Wheel zoom around pointer
   canvas.addEventListener("wheel", (ev) => {
     ev.preventDefault();
     const rect = canvas.getBoundingClientRect();
     const sx = ev.clientX - rect.left;
     const sy = ev.clientY - rect.top;
-    const [wx, wy] = screenToWorld(sx, sy, rect.width, rect.height);
     const factor = ev.deltaY < 0 ? 1.18 : 1 / 1.18;
-    cam.scale = clamp(cam.scale * factor, 0.25, 65);
-    cam.cx = wx - (sx - rect.width / 2) / cam.scale;
-    cam.cy = wy + (sy - rect.height / 2) / cam.scale;
-    cam.userTransformed = true;
-    scheduleDraw();
+    zoomAbout(sx, sy, cam.scale * factor, screenToWorld(sx, sy, rect.width, rect.height), rect);
   }, { passive: false });
+
+  const startPan = ({ x, y }) => {
+    dragging = true;
+    dragStart = { x, y, cx: cam.cx, cy: cam.cy };
+  };
+  const twoFingers = () => {
+    const [a, b] = pointers.values();
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, span: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+  };
 
   // Drag pan or drag gate handle
   canvas.addEventListener("pointerdown", (ev) => {
     const rect = canvas.getBoundingClientRect();
     const sx = ev.clientX - rect.left;
     const sy = ev.clientY - rect.top;
+    pointers.set(ev.pointerId, { x: sx, y: sy });
+    canvas.setPointerCapture(ev.pointerId);
+
+    if (pointers.size > 1) {
+      const { x, y, span } = twoFingers();
+      pinch = { span, scale: cam.scale, world: screenToWorld(x, y, rect.width, rect.height) };
+      dragging = false;
+      draggingGate = null;
+      dragMoved = true; // The end of a pinch is not a click.
+      return;
+    }
     dragMoved = false;
 
     if (state.gateTuneMode) {
       const hitGate = screenGates.find((g) => Math.hypot(g.cx - sx, g.cy - sy) <= g.r);
       if (hitGate) {
         draggingGate = hitGate.key;
-        canvas.setPointerCapture(ev.pointerId);
         return;
       }
     }
-    dragging = true;
-    dragStart = { x: sx, y: sy, cx: cam.cx, cy: cam.cy };
+    startPan({ x: sx, y: sy });
     canvas.classList.add("panning");
-    canvas.setPointerCapture(ev.pointerId);
   });
 
   canvas.addEventListener("pointermove", (ev) => {
     const rect = canvas.getBoundingClientRect();
     const sx = ev.clientX - rect.left;
     const sy = ev.clientY - rect.top;
+    if (pointers.has(ev.pointerId)) pointers.set(ev.pointerId, { x: sx, y: sy });
+
+    if (pinch) {
+      const { x, y, span } = twoFingers();
+      zoomAbout(x, y, (pinch.scale * span) / pinch.span, pinch.world, rect);
+      return;
+    }
 
     if (draggingGate && state.draftGates) {
       dragMoved = true;
@@ -1179,13 +1229,22 @@ export function initMapView() {
     }
   });
 
+  const release = (ev) => {
+    pointers.delete(ev.pointerId);
+    pinch = null;
+    dragging = false;
+    draggingGate = null;
+    canvas.classList.remove("panning");
+    // The finger that stays after a pinch goes on with the pan.
+    const [rest] = pointers.values();
+    if (rest) startPan(rest);
+  };
+  canvas.addEventListener("pointercancel", release);
   canvas.addEventListener("pointerup", (ev) => {
     const rect = canvas.getBoundingClientRect();
     const sx = ev.clientX - rect.left;
     const sy = ev.clientY - rect.top;
-    dragging = false;
-    draggingGate = null;
-    canvas.classList.remove("panning");
+    release(ev);
 
     if (dragMoved) return;
 
@@ -1227,11 +1286,16 @@ export function initMapView() {
     else scheduleDraw();
   }).observe(canvas.parentElement);
 
-  bus.on("bundle:loaded", () => {
+  bus.on("event:changed", () => {
+    enterGateTune(false);
     closeConePopover();
-    updateSlamBadge();
-    updateLegend();
-    fitMapToBounds(false);
+    cam.userTransformed = false;
+  });
+  // The event on the screen can load again while the driver looks at a cone or moves a gate.
+  bus.on("bundle:loaded", () => {
+    const cone = state.bundle?.cones.find((c) => c.id === state.selectedConeId);
+    if (cone) openConePopover(cone);
+    else closeConePopover();
   });
   bus.on("runs:changed", () => {
     updateSlamBadge();
@@ -1246,7 +1310,7 @@ export function initMapView() {
   bus.on("cursor:changed", scheduleDraw);
   bus.on("sync:changed", scheduleDraw);
   bus.on("theme:changed", scheduleDraw);
-  bus.on("units:changed", scheduleDraw);
+  bus.on("units:changed", () => { updateSlamBadge(); updateLegend(); scheduleDraw(); });
   bus.on("view:changed", () => setTimeout(() => {
     if (!cam.userTransformed) fitMapToBounds(state.mapCameraMode === "segment" && Boolean(getActiveSegment()));
     else scheduleDraw();

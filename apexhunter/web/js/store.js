@@ -1,6 +1,6 @@
 /**
- * Apex Hunter Central Reactive Store, API Client, Normalization & Sync Bus
- * 60fps cursorDist coordination across Map, Telemetry, G-G, Video, and Segments.
+ * Apex Hunter store. It holds the shared state, the API client, the unit helpers
+ * and the rules for comparing runs, and it keeps the cursor in step across all views.
  */
 
 export const MPS_TO_MPH = 2.236936292;
@@ -8,6 +8,10 @@ export const MPS_TO_KMH = 3.6;
 export const M_TO_FT = 3.280839895;
 
 export const OPTIMAL_ID = "_optimal";
+export const VIEWS = ["next", "cockpit", "map", "telemetry", "video", "paddock"];
+
+// The address names the event and the tab. A link can also name the runs.
+let address = new URLSearchParams(location.search);
 
 class EventBus {
   constructor() {
@@ -44,7 +48,7 @@ export const state = {
   segmentId: null,     // null = full course
   cursorDist: 0,       // meters along course
   zoomRange: null,     // [d0, d1] or null
-  view: "cockpit",     // cockpit | map | telemetry | video | paddock
+  view: VIEWS.includes(address.get("view")) ? address.get("view") : "next",
   units: "imperial",   // imperial (mph/ft) | metric (kmh/m)
   theme: "light",      // light | dark
 
@@ -75,16 +79,14 @@ export const state = {
   playing: false,
   playbackRate: 1.0,
 
-  // Active background job
-  activeJob: null,
+  jobs: new Map(), // event ID -> its processing jobs, each { running, lost, events, error }
 };
 
 // Load saved preferences safely
 try {
-  localStorage.removeItem("apexdesk_theme");
-  const savedTheme = localStorage.getItem("apexdesk_theme_v2");
+  const savedTheme = localStorage.getItem("apexhunter_theme");
   if (savedTheme === "light" || savedTheme === "dark") state.theme = savedTheme;
-  const savedUnits = localStorage.getItem("apexdesk_units");
+  const savedUnits = localStorage.getItem("apexhunter_units");
   if (savedUnits === "metric" || savedUnits === "imperial") state.units = savedUnits;
 } catch {}
 
@@ -115,29 +117,36 @@ export function fmtRoom(meters, digits = 1) {
   }
   return isMetric() ? `${meters.toFixed(2)} m` : `${(meters * M_TO_FT).toFixed(digits)} ft`;
 }
-export function fmtGapDist(meters, digits = 1) {
-  if (!Number.isFinite(meters)) return "—";
-  return isMetric() ? `${meters.toFixed(digits)} m` : `${(meters * M_TO_FT).toFixed(digits)} ft`;
+
+const NUMBER = String.raw`[+-]?\d+(?:\.\d+)?`;
+// Several numbers can share one unit, as in "33.1 vs 40.2 mph" or "36.3→apex 36.7→exit 45.0 mph".
+const NUMBERS = String.raw`${NUMBER}(?:\s*(?:→|->|–|-|,|vs|to|and)\s*(?:and )?(?:apex |exit )?${NUMBER})*`;
+
+function convertUnit(text, unit, factor, target, digits) {
+  const scale = (numbers) => numbers.replace(new RegExp(NUMBER, "g"), (num) => {
+    const value = (Number(num) * factor).toFixed(num.includes(".") ? digits : 0);
+    return num.startsWith("+") ? `+${value}` : value;
+  });
+  // A playbook sentence can repeat the unit's numbers after it, as in "45.0 mph (vs 29.8→29.3→37.2)".
+  const group = new RegExp(`(${NUMBERS})\\s*${unit}\\b(?: \\(vs (${NUMBERS})\\))?`, "g");
+  return text.replace(group, (_, numbers, others) =>
+    `${scale(numbers)} ${target}${others ? ` (vs ${scale(others)})` : ""}`);
 }
-/** Convert imperial units (mph, ft) inside coaching/summary strings when metric mode is active. */
+
+/** Rewrite the speeds and distances inside an analysis sentence in the chosen units. */
 export function localizeText(str) {
-  if (!str || !isMetric()) return String(str ?? "");
-  return String(str)
-    .replace(/([+-]?\d+(?:\.\d+)?)\s*mph\b/gi, (_, num) => {
-      const sign = num.startsWith("+") ? "+" : "";
-      const v = Number(num) * 1.609344;
-      const d = num.includes(".") ? 1 : 0;
-      return `${sign}${v.toFixed(d)} km/h`;
-    })
-    .replace(/([+-]?\d+(?:\.\d+)?)\s*ft\b/gi, (_, num) => {
-      const sign = num.startsWith("+") ? "+" : "";
-      const v = Number(num) / M_TO_FT;
-      return `${sign}${v.toFixed(2)} m`;
-    });
+  // The analysis writes cone room in both units, as in "4.4 ft (1.35 m)".
+  const text = String(str ?? "").replace(
+    new RegExp(`(${NUMBER}) ft \\((${NUMBER}) m\\)`, "g"), isMetric() ? "$2 m" : "$1 ft");
+  if (!isMetric()) return convertUnit(text, "m", M_TO_FT, "ft", 1);
+  return convertUnit(convertUnit(text, "mph", 1.609344, "km/h", 1), "ft", 1 / M_TO_FT, "m", 2);
 }
 export function fmtDist(meters, digits = 0) {
   if (!Number.isFinite(meters)) return "—";
-  return `${meters.toFixed(digits)} m`;
+  return `${(isMetric() ? meters : meters * M_TO_FT).toFixed(digits)} ${roomUnit()}`;
+}
+export function fmtSignedDist(meters, digits = 1) {
+  return `${meters > 0 ? "+" : ""}${fmtDist(meters, digits)}`;
 }
 export function fmtNum(val, digits = 2) {
   return Number.isFinite(val) ? val.toFixed(digits) : "—";
@@ -147,6 +156,13 @@ export function fmtSigned(val, digits = 2, suffix = "") {
   const sign = val > 0 ? "+" : "";
   return `${sign}${val.toFixed(digits)}${suffix}`;
 }
+export function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
 export function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
@@ -154,6 +170,15 @@ export function clamp(v, lo, hi) {
 export function runIdOf(r) {
   return r?.id ?? r?.run_id ?? "";
 }
+export function timingSource(source) {
+  const names = {
+    pillar_tripods: "Pillar sighting", repeater_tripods: "Repeater sighting",
+    camera_tripods: "Side-camera sightings", plane: "Gate crossing", partial: "Partial",
+    gap_interpolation: "Across gap", endpoint_estimate: "Extrapolated", course_projection: "Projected",
+  };
+  return names[source] || String(source || "—").replaceAll("_", " ");
+}
+
 export function runTimeOf(r) {
   if (!r) return null;
   if (Number.isFinite(r.official_time_s)) return r.official_time_s;
@@ -162,11 +187,40 @@ export function runTimeOf(r) {
   if (Number.isFinite(r.nose_corrected_s)) return r.nose_corrected_s;
   return null;
 }
+function conePenalty(r) {
+  return 2 * Number(r.cone_penalties || 0);
+}
 export function runAdjustedTime(r) {
   const base = runTimeOf(r);
-  if (!Number.isFinite(base)) return null;
-  const cones = Number(r.cone_penalties || 0);
-  return base + cones * 2.0;
+  return Number.isFinite(base) ? base + conePenalty(r) : null;
+}
+
+/** Lap time of A minus B on one clock, with 2 s per scored cone on both sides. */
+export function lapDelta(a, b) {
+  if (!a || !b || a.dnf || b.dnf) return null;
+  const official = [a, b].every((r) => Number.isFinite(r.official_time_s));
+  const time = official ? "official_time_s" : "telemetry_time_s";
+  // The recording of a partial run does not span the whole lap.
+  if (![a, b].every((r) => Number.isFinite(r[time]) && (official || !r.is_partial))) return null;
+  return {
+    delta_s: a[time] + conePenalty(a) - b[time] - conePenalty(b),
+    clock: official ? "Official times" : "Recorded times",
+  };
+}
+
+/** Why a section of a run does not count, or "". The analysis names these sections in the run's review. */
+export function splitIssue(run, segmentId) {
+  if (!getRunSummary(run.id).review?.unusable_splits.includes(segmentId)) return "";
+  const split = run.segmentMap.get(segmentId);
+  if (!split.complete) return "Segment not complete";
+  if (split.off_course) return "Path much shorter than in the other runs";
+  if (!split.split_s) return "No segment time";
+  return `Only ${fmtNum(split.coverage_pct, 0)}% recorded`;
+}
+
+/** Why the last processing found no run, in the words of the analysis. Empty when it gave no reason. */
+export function noRunReason() {
+  return [...new Set((state.bundle?.issues || []).map((issue) => issue.message.replace(/\.?$/, ".")))].join(" ");
 }
 
 export function getRunSummary(runId) {
@@ -184,7 +238,16 @@ export function getRunSummary(runId) {
   return (state.bundle.runs || []).find((r) => runIdOf(r) === runId) || null;
 }
 
-export function getRunData(runId) {
+/** A run that BEST can name although a cone flag or its short path can still take the place from it. */
+export function inDoubt(run) {
+  return Boolean(run?.open_cones.length || run?.suspected_off_course);
+}
+
+export function runLabel(runId) {
+  return getRunSummary(runId)?.label || runId;
+}
+
+function getRunData(runId) {
   return runId ? state.runCache.get(runId) || null : null;
 }
 export function getRunA() {
@@ -244,7 +307,6 @@ function normalizeRunData(raw) {
     relpath: c.relpath || c.files?.front || "",
     files: c.files || (c.relpath ? { front: c.relpath } : {}),
     cam_offsets_s: c.cam_offsets_s || {},
-    files_on_disk: c.files_on_disk || [],
     start_run_t: Number.isFinite(c.start_run_t) ? c.start_run_t : 0,
     end_run_t: Number.isFinite(c.end_run_t) ? c.end_run_t : 9999,
     clip_pts_start: Number.isFinite(c.clip_pts_start) ? c.clip_pts_start : 0,
@@ -352,6 +414,15 @@ export function sampleAtDist(runData, distM) {
   };
 }
 
+/** True when the values between stations i-1 and i are interpolated across a recording gap. */
+export function isGapStep(runData, i) {
+  const gap = runData?.dist_series.is_gap;
+  return Boolean(gap && (gap[i - 1] || gap[i]));
+}
+export function hasGap(runData) {
+  return Boolean(runData?.dist_series.is_gap?.some(Boolean));
+}
+
 /** Compute time delta (Run A minus Run B) at distM, anchored at start of active scope or first common valid station. */
 export function deltaAtDist(runA, runB, distM, anchorDistM = null) {
   if (!runA || !runB) return null;
@@ -432,7 +503,7 @@ export function getSyncAnchor() {
       const tag = idx >= 0 ? `S${idx + 1}` : seg.name;
       return {
         dist: seg.start_m,
-        label: `${tag} (${Math.round(seg.start_m)}m)`,
+        label: `${tag} (${fmtDist(seg.start_m)})`,
         shortLabel: tag,
         isMidCourse: seg.start_m > 0.5,
       };
@@ -445,7 +516,7 @@ export function getSyncAnchor() {
       const tag = `S${idx + 1}`;
       return {
         dist: seg.start_m,
-        label: `${tag} · ${seg.name} (${Math.round(seg.start_m)}m)`,
+        label: `${tag} · ${seg.name} (${fmtDist(seg.start_m)})`,
         shortLabel: tag,
         isMidCourse: seg.start_m > 0.5,
       };
@@ -454,16 +525,12 @@ export function getSyncAnchor() {
     const d = clamp(state.syncGateDist, 0, getCourseLength());
     return {
       dist: d,
-      label: `Custom (${Math.round(d)}m)`,
-      shortLabel: `${Math.round(d)}m`,
+      label: `Custom (${fmtDist(d)})`,
+      shortLabel: fmtDist(d),
       isMidCourse: d > 0.5,
     };
   }
-  return { dist: 0, label: "Start (0 m)", shortLabel: "Start", isMidCourse: false };
-}
-
-export function getSyncAnchorDist() {
-  return getSyncAnchor().dist;
+  return { dist: 0, label: "Start", shortLabel: "Start", isMidCourse: false };
 }
 
 /**
@@ -609,11 +676,16 @@ export function pinSyncHere(distM = state.cursorDist) {
   });
   showToast(
     isOpt
-      ? `Ghost synced at ${Math.round(clamped)} m on Map & Telemetry (pick a recorded Run B for A vs B video)`
-      : `Ghost Race synced nose-to-nose at ${Math.round(clamped)} m`,
+      ? `Ghost synced at ${fmtDist(clamped)} on the map and traces. Pick a recorded Run B for A vs B video.`
+      : `Both cars start together at ${fmtDist(clamped)}`,
     isOpt ? "info" : "ok",
     isOpt ? 3000 : 2400
   );
+}
+
+// The recording paths in the analysis survive a clone. The MP4s stay local.
+export function hasLocalClip(relpath) {
+  return Boolean(!state.offline && relpath && state.bundle?.local_media?.clips.includes(relpath));
 }
 
 /** Map run elapsed time -> exact camera file & PTS using STRICT cross-camera sync formula. */
@@ -660,26 +732,31 @@ export function videoLocationAtRunTime(runData, runT, camera = "front") {
     pts_s: camPts,
     primary_pts_s: primaryPts,
     seq,
-    // The server lists in files_on_disk the clip files it can stream.
-    available: Boolean(relpath) && clip.files_on_disk.includes(relpath),
+    available: hasLocalClip(relpath),
   };
 }
 
-export function mediaUrl(relpath, preferRectified = false) {
+export function mediaUrl(relpath) {
   if (!state.eventId || !relpath) return "";
   const encoded = relpath
     .split("/")
     .map((p) => encodeURIComponent(p))
     .join("/");
-  const q = preferRectified ? "?prefer_rectified=1" : "";
-  return `/api/media/${encodeURIComponent(state.eventId)}/${encoded}${q}`;
+  return `/api/media/${encodeURIComponent(state.eventId)}/${encoded}`;
 }
 
 // ---------- API Client ----------
+const NO_ANSWER = "The app does not answer.";
+
 export async function apiFetch(url, options = {}) {
-  const res = await fetch(url, options);
-  const ct = res.headers.get("content-type") || "";
-  const data = ct.includes("application/json") ? await res.json() : await res.text();
+  let res, data;
+  try {
+    res = await fetch(url, options);
+    const ct = res.headers.get("content-type") || "";
+    data = ct.includes("application/json") ? await res.json() : await res.text();
+  } catch {
+    throw new Error(NO_ANSWER); // The connection can also drop inside an answer.
+  }
   if (!res.ok) {
     const msg = typeof data === "object" && data?.error ? data.error : `HTTP ${res.status}`;
     throw new Error(msg);
@@ -687,155 +764,337 @@ export async function apiFetch(url, options = {}) {
   return data;
 }
 
-export async function loadEvents(selectId = null) {
-  if (state.offline && window.__OFFLINE_SNAPSHOT__) {
-    const snap = window.__OFFLINE_SNAPSHOT__;
-    state.events = [
-      {
-        id: snap.event_id,
-        name: snap.event_name,
-        has_bundle: true,
-        status: "ready",
-        run_count: (snap.bundle?.runs || []).length,
-      },
-    ];
-    bus.emit("events:loaded", state.events);
-    await selectEvent(snap.event_id);
-    return;
+/** Read again every 3 s until the app answers. */
+async function untilAnswered(read, onLost = () => {}) {
+  for (;;) {
+    try {
+      return await read();
+    } catch (err) {
+      if (err.message !== NO_ANSWER) throw err;
+      onLost();
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
   }
-
-  const data = await apiFetch("/api/events");
-  state.events = data.events || [];
-  bus.emit("events:loaded", state.events);
-
-  if (!state.events.length) {
-    state.eventId = null;
-    state.bundle = null;
-    bus.emit("bundle:loaded", null);
-    return;
-  }
-
-  const urlEvent = new URLSearchParams(location.search).get("event");
-  const preferred =
-    selectId ||
-    urlEvent ||
-    state.eventId ||
-    state.events.find((e) => e.has_bundle)?.id ||
-    state.events[0].id;
-
-  const target = state.events.find(
-    (e) => e.id === preferred || e.name.toLowerCase() === String(preferred).toLowerCase()
-  ) || state.events[0];
-  await selectEvent(target.id);
 }
 
-export async function selectEvent(eventId, { preserveSelection = false } = {}) {
-  state.eventId = eventId;
-  state.runCache.clear();
-  state.selectedConeId = null;
-  state.gateTuneMode = false;
-  state.draftGates = null;
-  if (!preserveSelection) {
-    state.segmentId = null;
-    state.zoomRange = null;
-    state.cursorDist = 0;
-    state.compareSync = "ghost";
-    state.syncGateMode = "start";
-    state.syncGateDist = 0;
-  }
+// ---------- Events ----------
+export async function refreshEvents() {
+  state.events = (await untilAnswered(() => apiFetch("/api/events"))).events;
+  bus.emit("events:loaded", state.events);
+}
 
-  let bundle;
-  if (state.offline && window.__OFFLINE_SNAPSHOT__) {
-    bundle = window.__OFFLINE_SNAPSHOT__.bundle;
+/** Open the event and the tab that the address names, or else the newest event. */
+export async function start() {
+  if (state.offline) {
+    const { event_id: id, event_name: name, bundle } = window.__OFFLINE_SNAPSHOT__;
+    state.events = [{ id, name, has_bundle: true, run_count: bundle.runs.length }];
+    bus.emit("events:loaded", state.events);
+    await loadEvent(id);
+    return;
+  }
+  window.addEventListener("popstate", () => {
+    address = new URLSearchParams(location.search);
+    showView(address.get("view"));
+    if (address.get("event") !== wanted.eventId) openEvent(address.get("event"));
+    else writeAddress("replaceState");
+  });
+  await refreshEvents();
+  const asked = address.get("event");
+  const named = state.events.find((e) => e.id === asked);
+  if (asked && !named) showToast(`There is no event named ${asked}.`, "warn", 6000);
+  const event = named || state.events[0];
+  if (event) {
+    try {
+      await untilAnswered(async () => {
+        if (!wanted.eventId) await loadEvent(event.id); // The driver can choose another event meanwhile.
+      }, () => showToast("The app does not answer. This page tries again.", "warn", 3000));
+    } catch (err) {
+      showNotLoaded(event.id, err);
+    }
   } else {
-    bundle = await apiFetch(`/api/events/${encodeURIComponent(eventId)}/bundle`);
+    address.delete("event");
+    writeAddress("replaceState");
+    bus.emit("bundle:loaded", null);
   }
-  state.bundle = bundle;
+}
 
-  const runs = bundle?.runs || [];
-  const raceRuns = runs.filter((r) => (r.activity_type || "race") === "race" && !r.excluded);
-  const completeClean = raceRuns.filter((r) => !r.is_partial && !r.dnf && !(r.cone_penalties > 0));
-  const bestId =
-    bundle?.theoretical_optimal?.best_clean_run_id ||
-    raceRuns.find((r) => r.is_best)?.id ||
-    raceRuns.find((r) => r.is_best)?.run_id ||
-    (completeClean.length
-      ? runIdOf([...completeClean].sort((a, b) => (runTimeOf(a) ?? 9999) - (runTimeOf(b) ?? 9999))[0])
-      : runIdOf(raceRuns[0] || runs[0]));
+export async function selectEvent(eventId) {
+  await openEvent(eventId, "pushState");
+}
 
-  // Default Run A = latest run (what you just drove in Heat 1/2!), Run B = best clean run (or 2nd run if latest IS best)
-  const urlParams = new URLSearchParams(location.search);
-  const urlRunA = urlParams.get("runA");
-  const urlRunB = urlParams.get("runB");
+/** Load the event again after its data changed, unless the driver has left it. */
+export async function reloadEvent(eventId) {
+  if (wanted.eventId === eventId) await openEvent(eventId);
+}
 
-  if (!preserveSelection || !runs.some((r) => runIdOf(r) === state.runAId)) {
-    if (urlRunA && runs.some((r) => runIdOf(r) === urlRunA)) {
-      state.runAId = urlRunA;
-    } else if (raceRuns.length >= 2) {
-      // Pick latest non-best race run if available, else last race run
-      const latest = raceRuns[raceRuns.length - 1];
-      state.runAId = runIdOf(latest);
-    } else if (runs.length) {
-      state.runAId = runIdOf(runs[0]);
-    } else {
-      state.runAId = null;
-    }
+async function openEvent(eventId, method) {
+  try {
+    await loadEvent(eventId, method);
+  } catch (err) {
+    showNotLoaded(eventId, err);
   }
+}
 
-  if (!preserveSelection || (state.runBId !== OPTIMAL_ID && !runs.some((r) => runIdOf(r) === state.runBId))) {
-    if (urlRunB && (urlRunB === OPTIMAL_ID || runs.some((r) => runIdOf(r) === urlRunB))) {
-      state.runBId = urlRunB;
-    } else if (bestId && bestId !== state.runAId) {
-      state.runBId = bestId;
-    } else {
-      const other = raceRuns.find((r) => runIdOf(r) !== state.runAId) || runs.find((r) => runIdOf(r) !== state.runAId);
-      state.runBId = other ? runIdOf(other) : (bundle?.theoretical_optimal ? OPTIMAL_ID : null);
-    }
+/** The event on the screen stays. Without one, the page says that no event is open. */
+function showNotLoaded(eventId, err) {
+  showToast(`${eventId} did not load. ${err.message}`, "err", 6000);
+  if (!state.eventId) bus.emit("bundle:loaded", null);
+}
+
+let wanted = { eventId: null }; // The last request for an event. An answer to an earlier one is dropped.
+
+async function loadEvent(eventId, method = "replaceState") {
+  const mine = wanted = { eventId };
+  let bundle, cache, runs, current, films = [];
+  try {
+    // Ask for the jobs before the bundle. A job that ends in between then loads the event again.
+    if (eventId !== state.eventId && !state.offline) films = await followRunningJobs(eventId);
+    do {
+      bundle = state.offline
+        ? window.__OFFLINE_SNAPSHOT__.bundle
+        : await apiFetch(`/api/events/${encodeURIComponent(eventId)}/bundle`);
+      cache = new Map();
+      do {
+        runs = chooseRuns(eventId, bundle);
+        current = await loadRuns(eventId, runs, bundle, cache);
+      } while (current && String(runs) !== String(chooseRuns(eventId, bundle))); // The driver picked another run meanwhile.
+    } while (!current);
+  } catch (err) {
+    if (wanted !== mine) return;
+    wanted = { eventId: state.eventId };
+    throw err;
   }
+  if (wanted !== mine) return;
 
-  // Preload Run A and Run B data in parallel
-  await Promise.all([
-    state.runAId ? ensureRunLoaded(state.runAId) : Promise.resolve(),
-    state.runBId ? ensureRunLoaded(state.runBId) : Promise.resolve(),
-  ]);
-
+  const opened = eventId !== state.eventId;
+  const place = opened
+    ? { segmentId: null, zoomRange: null, cursorDist: 0, compareSync: "ghost", syncGateMode: "start", syncGateDist: 0 }
+    : samePlace(bundle);
+  Object.assign(state, { eventId, bundle, runCache: cache, runAId: runs[0], runBId: runs[1], ...place });
+  if (opened) {
+    wantedRuns = null;
+    bus.emit("event:changed", { films });
+  }
+  writeAddress(method);
   bus.emit("bundle:loaded", bundle);
-  bus.emit("runs:changed", { runAId: state.runAId, runBId: state.runBId });
+  bus.emit("runs:changed");
   bus.emit("cursor:changed", { dist: state.cursorDist, source: "init" });
 }
 
-export async function ensureRunLoaded(runId) {
-  if (!runId || !state.eventId) return null;
-  if (state.runCache.has(runId)) return state.runCache.get(runId);
+/** The chosen section and race gate in a new bundle. It can divide the course anew, so both keep their place and not their ID. */
+function samePlace(bundle) {
+  const there = (id) => sameSection(getSegments().find((s) => s.id === id), bundle.segments)?.id;
+  const segmentId = there(state.segmentId) ?? null;
+  const [, gate] = state.syncGateMode.split("seg:");
+  return {
+    segmentId,
+    zoomRange: state.segmentId !== null && segmentId === null ? null : state.zoomRange,
+    syncGateMode: !gate ? state.syncGateMode : there(gate) ? `seg:${there(gate)}` : "start",
+  };
+}
 
-  try {
-    let raw;
-    if (state.offline && window.__OFFLINE_SNAPSHOT__) {
-      raw = window.__OFFLINE_SNAPSHOT__.runs?.[runId];
-      if (!raw) return null;
-    } else {
-      raw = await apiFetch(`/api/events/${encodeURIComponent(state.eventId)}/runs/${encodeURIComponent(runId)}`);
+/** The section at the same place in another analysis. */
+export function sameSection(section, sections) {
+  const middle = section && (section.start_m + section.end_m) / 2;
+  return section && sections.find((s) => s.start_m <= middle && middle < s.end_m);
+}
+
+/** Run A and Run B for a new bundle. The event on the screen keeps its runs, also when they have new numbers. */
+function chooseRuns(eventId, bundle) {
+  const { runs, theoretical_optimal: optimal } = bundle;
+  const kept = (id) => sameRun(id, state.bundle, bundle);
+  const newest = (rows) => (rows.filter((r) => !r.excluded).at(-1) || rows.at(-1))?.id;
+  let a, b;
+  if (eventId === state.eventId) {
+    const old = state.bundle.runs;
+    // The run that was just driven takes the place of the newest run before it.
+    if (!(runs.length > old.length && state.runAId === newest(old))) a = kept(state.runAId);
+    b = kept(state.runBId);
+  } else if ([null, eventId].includes(address.get("event"))) {
+    a = runs.find((r) => r.id === address.get("runA"))?.id;
+    b = [...runs, optimal].find((r) => r?.id === address.get("runB"))?.id;
+  }
+  a ||= newest(runs) || null;
+  const best = bundle.best_clean_run_id;
+  b ||= (best !== a && best) || runs.find((r) => r.eligible && r.id !== a)?.id || (optimal ? OPTIMAL_ID : null);
+  return [a, b];
+}
+
+/** The number of the same run in another bundle. */
+function sameRun(id, from, to) {
+  return id === OPTIMAL_ID ? to.theoretical_optimal?.id : sameRecording(from.runs.find((r) => r.id === id), to.runs)?.id;
+}
+
+/** The row of the same recording in another analysis. A recording key is a moment well inside its run. */
+export function sameRecording(run, rows) {
+  if (!run) return null;
+  const [stamp, pts] = run.recording_key.split("@");
+  return rows.find((r) => r.video_clips.some((c) => c.stamp === stamp && c.clip_pts_start <= pts && pts <= c.clip_pts_end));
+}
+
+/**
+ * Load runs into the cache of their bundle. The answer is false when the app has a newer analysis than the bundle.
+ * A late answer lands in the cache of an event that has left the screen.
+ */
+async function loadRuns(eventId, runIds, bundle, cache) {
+  const current = await Promise.all(runIds.filter((id) => id && !cache.has(id)).map(async (id) => {
+    try {
+      const run = state.offline
+        ? { ...window.__OFFLINE_SNAPSHOT__.runs[id], generated_iso: bundle.generated_iso }
+        : await apiFetch(`/api/events/${encodeURIComponent(eventId)}/runs/${encodeURIComponent(id)}`);
+      if (run.generated_iso !== bundle.generated_iso) return false;
+      cache.set(id, normalizeRunData(run));
+    } catch (err) {
+      if (err.message === NO_ANSWER) throw err;
+      showToast(`${id} did not load. ${err.message}`, "err");
     }
-    const norm = normalizeRunData(raw);
-    if (norm) state.runCache.set(runId, norm);
-    return norm;
+    return true;
+  }));
+  return current.every(Boolean);
+}
+
+let wantedRuns; // The last request for two runs in the open event. An earlier one ends without an effect.
+
+/** Compare two runs. The answer is true when both are on the screen and no later request came meanwhile. */
+export async function setRuns(runAId, runBId) {
+  // A run is not compared with itself. The two runs change places.
+  if (runAId === runBId) [runAId, runBId] = [state.runBId, state.runAId];
+  const { eventId, bundle, runCache: cache } = state;
+  if (!bundle?.runs.some((r) => r.id === runAId)) {
+    showToast("Run A must be a recorded run.", "warn");
+    bus.emit("runs:changed"); // The lists show again what stays.
+    return false;
+  }
+  const mine = wantedRuns = {};
+  Object.assign(state, { runAId, runBId });
+  writeAddress("replaceState");
+  const current = await loadRuns(eventId, [runAId, runBId], bundle, cache)
+    .catch((err) => { showToast(err.message, "err"); return true; });
+  if (wantedRuns !== mine) return false;
+  if (!current) {
+    await reloadEvent(eventId);
+  } else if (cache === state.runCache) { // Otherwise a newer bundle has come with both runs.
+    bus.emit("runs:changed");
+    bus.emit("cursor:changed", { dist: state.cursorDist, source: "runs" });
+  }
+  return wantedRuns === mine && [[runAId, state.runAId], [runBId, state.runBId]].every(([asked, shown]) =>
+    !asked || (shown === sameRun(asked, bundle, state.bundle) && state.runCache.has(shown)));
+}
+
+// ---------- Address ----------
+/** Keep the address in step. A linked run stays in it while it is on the screen. The report is a file and keeps its address. */
+function writeAddress(method) {
+  if (state.offline) return;
+  address.set("view", state.view);
+  if (state.eventId) { // Until an event is open, the address still names the one to open.
+    address.set("event", state.eventId);
+    for (const [name, runId] of [["runA", state.runAId], ["runB", state.runBId]]) {
+      if (address.get(name) !== runId) address.delete(name);
+    }
+  }
+  if (location.search === `?${address}`) return;
+  // Back must not lead to an address that names no event or no tab.
+  const present = new URLSearchParams(location.search);
+  history[present.has("event") && present.has("view") ? method : "replaceState"](null, "", `?${address}`);
+}
+
+// ---------- Jobs ----------
+/**
+ * Follow the event stream of a job. After a lost connection the browser connects again and the
+ * server sends every event again, so `progress` can see an event twice. `error` gets one sentence.
+ */
+export function followJob(jobId, { progress, done, error }) {
+  const source = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+  source.addEventListener("progress", (ev) => progress(JSON.parse(ev.data)));
+  source.addEventListener("done", (ev) => {
+    source.close();
+    done(JSON.parse(ev.data));
+  });
+  source.addEventListener("error", (ev) => {
+    if (ev.data) {
+      source.close();
+      error(JSON.parse(ev.data).error);
+    } else if (source.readyState === EventSource.CLOSED) {
+      error("The app no longer knows this job. Start it again.");
+    }
+  });
+  return source;
+}
+
+const followed = new Set(); // Job IDs. Several entries can share one recalculation.
+
+/** The processing job of the open event that runs. Jobs of one event run in turn, so later ones wait. Without one, the last job. */
+export function currentJob() {
+  const jobs = state.jobs.get(state.eventId) || [];
+  return jobs.find((job) => job.running) || jobs.at(-1);
+}
+
+/** Follow a processing job of an event. The driver can open another event meanwhile. A quiet job shows only its failure. */
+export function followProcessing(eventId, jobId, { quiet = false } = {}) {
+  if (followed.has(jobId)) return;
+  followed.add(jobId);
+  const job = { running: true, lost: false, events: [], error: "" };
+  if (!quiet) state.jobs.set(eventId, [...(state.jobs.get(eventId) || []), job]);
+  const show = (change, event) => {
+    Object.assign(job, change);
+    if (event) job.events[event.seq - 1] = event;
+    if (!quiet) bus.emit("job:update");
+  };
+  show();
+  const source = followJob(jobId, {
+    progress: (event) => show({ lost: false }, event),
+    async done(event) {
+      show({ lost: false }, event);
+      try {
+        await untilAnswered(async () => {
+          if (wanted.eventId === eventId) await loadEvent(eventId);
+        }, () => show({ lost: true }));
+      } catch (err) {
+        showNotLoaded(eventId, err);
+      }
+      show({ running: false, lost: false });
+      if (!quiet) {
+        showToast(`${eventId} is processed.`, "ok");
+        const { warnings } = event.result;
+        if (warnings.length) showToast(`${eventId}. ${warnings.join(" ")}`, "warn", 9000);
+      }
+      await refreshEvents();
+    },
+    error(message) {
+      show({ running: false, lost: false, error: message });
+      if (quiet) showToast("The segment analysis and the optimal lap stay as they were until you process the event again.", "warn", 9000);
+      else showToast(`${eventId} was not processed. ${message}`, "err", 9000);
+    },
+  });
+  source.addEventListener("error", () => {
+    if (source.readyState === EventSource.CONNECTING) show({ lost: true });
+  });
+}
+
+/** Follow the processing jobs of an event that have not ended. Return its films, which the export dialog follows. */
+async function followRunningJobs(eventId) {
+  const { jobs } = await apiFetch(`/api/jobs?event_id=${encodeURIComponent(eventId)}`);
+  const open = jobs.filter((job) => ["queued", "running"].includes(job.status)).reverse(); // The oldest first.
+  for (const { job_id, mode } of open) {
+    if (mode !== "film") followProcessing(eventId, job_id, { quiet: mode === "analytics_only" });
+  }
+  return open.filter((job) => job.mode === "film");
+}
+
+export async function startProcessing(eventId, mode) {
+  try {
+    const { job_id } = await apiFetch(`/api/events/${encodeURIComponent(eventId)}/process`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    });
+    followProcessing(eventId, job_id);
   } catch (err) {
-    console.warn(`Failed to load run ${runId}:`, err.message);
-    return null;
+    showToast(`${eventId} was not processed. ${err.message}`, "err", 6000);
   }
 }
 
-export async function setRuns(runAId, runBId) {
-  state.runAId = runAId;
-  state.runBId = runBId;
-  await Promise.all([
-    runAId ? ensureRunLoaded(runAId) : Promise.resolve(),
-    runBId ? ensureRunLoaded(runBId) : Promise.resolve(),
-  ]);
-  bus.emit("runs:changed", { runAId, runBId });
-  bus.emit("cursor:changed", { dist: state.cursorDist, source: "runs" });
-}
-
+// ---------- Cursor, section and tab ----------
 export function setCursorDist(distM, source = "ui") {
   const maxD = getCourseLength();
   const clamped = clamp(Number(distM) || 0, 0, maxD);
@@ -865,17 +1124,22 @@ export function setZoomRange(range) {
   bus.emit("zoom:changed", range);
 }
 
-export function setView(viewName) {
-  state.view = viewName;
-  document.body.className = `theme-${state.theme} view-${viewName}`;
-  bus.emit("view:changed", viewName);
+function showView(view) {
+  state.view = view;
+  document.body.className = `theme-${state.theme} view-${view}`;
+  bus.emit("view:changed", view);
+}
+
+export function setView(view) {
+  showView(view);
+  writeAddress("pushState");
 }
 
 export function toggleTheme() {
   state.theme = state.theme === "dark" ? "light" : "dark";
   document.body.className = `theme-${state.theme} view-${state.view}`;
   try {
-    localStorage.setItem("apexdesk_theme_v2", state.theme);
+    localStorage.setItem("apexhunter_theme", state.theme);
   } catch {}
   bus.emit("theme:changed", state.theme);
 }
@@ -883,7 +1147,7 @@ export function toggleTheme() {
 export function toggleUnits() {
   state.units = state.units === "imperial" ? "metric" : "imperial";
   try {
-    localStorage.setItem("apexdesk_units", state.units);
+    localStorage.setItem("apexhunter_units", state.units);
   } catch {}
   bus.emit("units:changed", state.units);
 }
@@ -900,50 +1164,4 @@ export function showToast(message, level = "info", durationMs = 3800) {
     el.style.transition = "opacity 220ms";
     setTimeout(() => el.remove(), 240);
   }, durationMs);
-}
-
-/** Start a background pipeline job and stream SSE progress updates until complete. */
-export async function triggerProcessing({ mode = "full", skip_vision = false, fast_mode = false } = {}) {
-  if (!state.eventId) throw new Error("No event selected");
-  const resp = await apiFetch(`/api/events/${encodeURIComponent(state.eventId)}/process`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode, skip_vision, fast_mode }),
-  });
-  const jobId = resp.job_id;
-  state.activeJob = resp.job;
-  bus.emit("job:update", { type: "progress", stage: "queued", progress: 0, message: "Pipeline started…", job_id: jobId });
-
-  return new Promise((resolve, reject) => {
-    const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
-    const finish = (ok, data) => {
-      es.close();
-      state.activeJob = null;
-      if (ok) resolve(data);
-      else reject(new Error(data?.error || data?.message || "Pipeline failed"));
-    };
-    es.addEventListener("progress", (ev) => {
-      try {
-        const d = JSON.parse(ev.data);
-        bus.emit("job:update", d);
-      } catch {}
-    });
-    es.addEventListener("done", async (ev) => {
-      let d = {};
-      try { d = JSON.parse(ev.data); } catch {}
-      bus.emit("job:update", { ...d, type: "done", progress: 100 });
-      try {
-        await loadEvents(state.eventId);
-      } catch {}
-      finish(true, d);
-    });
-    es.addEventListener("error", (ev) => {
-      let d = { error: "Processing connection interrupted" };
-      if (ev.data) {
-        try { d = JSON.parse(ev.data); } catch {}
-      }
-      bus.emit("job:update", { ...d, type: "error" });
-      finish(false, d);
-    });
-  });
 }

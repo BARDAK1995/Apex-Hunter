@@ -1,5 +1,6 @@
-numpy>=1.26,<3
-scipy>=1.13
-opencv-python-headless>=4.10
-Pillow>=10.0
-imageio-ffmpeg>=0.5.1
+# The versions that the checks ran with.
+numpy==1.26.4
+scipy==1.13.1
+opencv-python-headless==4.10.0.84
+imageio-ffmpeg==0.6.0
+Pillow==10.4.0

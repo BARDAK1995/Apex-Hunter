@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Apex Hunter · Films</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ink:#f3f5f9;--gray:#a8b4c0;--sky:#70ead4;--edge:#293443;--panel:#111820;--bg:#0b0f14}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+header,main{width:min(1590px,94vw);margin:auto}
+header,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{height:74px;border-bottom:1px solid var(--edge)}
+b{font-weight:650}
+.brand{font-size:15px;letter-spacing:.15em}
+.brand:before{content:"";display:inline-block;background:var(--sky);width:22px;height:14px;transform:skewX(-20deg);margin-right:11px;vertical-align:-1px;box-shadow:inset 7px 0 #28a890}
+.mono,.format,.group{font:12px/1.65 ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}
+#count,.format,.mono{color:var(--gray)}
+h1,h2,p{margin:0}
+h1{font-size:clamp(24px,2.3vw,39px);letter-spacing:-.04em;line-height:1.1;margin:30px 0}
+h2{font-size:clamp(18px,1.7vw,26px);letter-spacing:-.015em}
+main{padding-bottom:24px}
+.grid{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(330px,1fr);gap:28px}
+video{width:100%;aspect-ratio:16/9;display:block;border-radius:9px;background:black;margin-bottom:21px}
+.group{letter-spacing:.12em;color:var(--sky);text-transform:uppercase}
+#file{font-size:12px;overflow-wrap:anywhere;margin-top:9px}
+#info{margin-top:3px;display:block}
+a,button{color:inherit;font:inherit;text-decoration:none;cursor:pointer;background:transparent;border:none}
+a,button:focus-visible{outline-offset:2px}
+a{font-size:13px;font-weight:600;border:1px solid var(--edge);border-radius:6px;padding:7px 13px;white-space:nowrap}
+a:hover{border-color:var(--sky)}
+a.primary{background:var(--sky);color:#07211d;border-color:var(--sky)}
+#actions,.row{flex-wrap:wrap;justify-content:flex-start}
+#actions{margin-top:19px;display:flex;gap:10px}
+aside{min-width:0;border:1px solid var(--edge);background:var(--panel);border-radius:10px;overflow:hidden}
+nav{border-bottom:1px solid var(--edge);padding:14px}
+select{padding:7px 9px;border:1px solid var(--edge);border-radius:6px;background:var(--bg);font:inherit;color:inherit}
+ol{padding:0;list-style:none;margin:0;max-height:clamp(380px,calc(100vh - 275px),760px);overflow:auto}
+li{border-bottom:1px solid var(--edge)}
+li:last-child{border-bottom:none}
+li button{text-align:left;width:100%;padding:15px 14px 14px 17px;display:block;overflow-wrap:anywhere}
+li button:hover{background:#1e2832}
+li button[aria-current=true]{background:#172d2e;box-shadow:inset 3px 0 var(--sky)}
+li button[aria-current=true] b{color:var(--sky)}
+li span{display:block}
+li .category{font-size:12px;color:var(--gray);margin:0 0 3px;display:flex;gap:10px;justify-content:space-between}
+li .format{margin-top:5px}
+[hidden]{display:none!important}
+@media(max-width:960px){.grid{grid-template-columns:1fr;gap:22px}header{height:57px}h1{margin:20px 0}ol{max-height:none}}
+@media(max-width:550px){.brand{font-size:12px}header{gap:4px}}
+</style>
+</head>
+<body>
+<header><b class="brand">Apex Hunter</b><span class="mono" id="count"></span></header>
+<main>
+<h1></h1>
+<p id="empty" hidden>Export a video to see it here.</p>
+<div class="grid" hidden>
+<section>
+<video controls playsinline preload="metadata"></video>
+<p class="group" id="tag"></p>
+<h2></h2>
+<span class="mono" id="info"></span>
+<p class="mono" id="file"></p>
+<div id="actions">
+<a id="open" class="primary">Open MP4 ↗</a>
+<a id="download" download>Save copy</a>
+</div>
+</section>
+<aside>
+<nav><label for="filter"><b>Saved films</b></label><select id="filter"></select></nav>
+<ol></ol>
+</aside>
+</div>
+</main>
+<script type="application/json" id="catalog">%%CATALOG%%</script>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const data = JSON.parse($("#catalog").textContent);
+const films = data.movies;
+const mb = bytes => bytes>=1e9 ? (bytes/1e9).toFixed(2)+" GB" : (bytes/1e6).toFixed(1)+" MB";
+const size = films.reduce((sum,film)=>sum+film.size_bytes,0);
+const format = film => {
+  if (!film.width) return mb(film.size_bytes);
+  const total = Math.round(film.duration_s * 100) / 100;
+  return [film.width+"×"+film.height,film.fps+" fps",Math.floor(total/60)+":"+(total%60).toFixed(2).padStart(5,"0"),mb(film.size_bytes)].join(" · ");
+};
+$("h1").textContent = data.event;
+document.title = data.event+" · Apex Hunter films";
+$("#count").textContent = films.length+" MP4"+(films.length===1?"":"s")+"  /  "+mb(size);
+const video = $("video");
+const list = $("ol");
+function choose(i,play) {
+  const film = films[i];
+  video.pause();
+  video.poster = i===0 ? data.poster : "";
+  video.src = film.url;
+  if (play) video.play().catch(()=>{});
+  $("#tag").textContent=film.group;
+  $("h2").textContent=film.title;
+  $("#file").textContent=film.filename;
+  $("#info").textContent=format(film);
+  $("#open").href=film.url;
+  $("#download").href=film.download_url;
+  $("#download").download=film.filename;
+  Array.from(list.children).forEach((row,k)=>row.firstChild.setAttribute("aria-current",String(i===k)));
+}
+if (!films.length) $("#empty").hidden=false;
+else {
+  $(".grid").hidden=false;
+  const control=$("#filter");
+  control.add(new Option("All cuts",""));
+  for (const group of new Set(films.map(f=>f.group))) {
+    control.add(new Option(group+" ("+films.filter(m=>m.group===group).length+")",group));
+  }
+  films.forEach((f,i)=>{
+    const li=document.createElement("li");
+    const btn=document.createElement("button");
+    const category=document.createElement("span");
+    category.className="category";
+    category.textContent=f.group;
+    const title=document.createElement("b");
+    title.textContent=f.title;
+    const info=document.createElement("span");
+    info.className="format";
+    info.textContent=format(f);
+    btn.append(category,title,info);
+    btn.title=f.filename;
+    btn.addEventListener("click",()=>choose(i,true));
+    li.append(btn);
+    list.append(li);
+  });
+  control.addEventListener("change",()=>{
+    Array.from(list.children).forEach((li,i)=>li.hidden=control.value!=="" && films[i].group!==control.value);
+  });
+  choose(0,false);
+}
+</script>
+</body>
+</html>

@@ -1,111 +1,109 @@
 # Race-day workflow
 
-This page describes how to use Apex Hunter at an autocross event, from the first heat to the video export. Apex Hunter is the app in `raceapp/`, started with `launch_app.py`. It runs on Windows and macOS.
+Use one event folder for each course layout. Keep the camera file names and the folders they came in. Each new run adds evidence to the same course map. A changed layout needs a new event.
 
-## 1. Start the app
+The commands below use the Python that the start script installed. On a Mac write `.venv/bin/python` instead of `.venv\Scripts\python`.
 
-### macOS
+## Before the first run
 
-```bash
-git pull
-chmod +x start_mac.sh
-./start_mac.sh
-```
+1. Start the app and open **Paddock**.
+2. Create the event. The app makes a folder with `raw`, `configs` and `processed`.
+3. Turn off **Controls > Safety > Encrypt Dashcam Recordings** in the car. Tesla software 2026.20 and later encrypts new clips by default, and the app cannot read encrypted clips. You can decrypt existing clips in the Dashcam app of the car or at [dashcam.tesla.com](https://dashcam.tesla.com).
 
-`start_mac.sh` creates `.venv` if needed and installs `requirements.txt` when the packages are missing. It then opens Apex Hunter in your browser with the CrazyTaxiway event. To open another event, choose it in the event list at the top of the page, or pass it on the command line, for example `./start_mac.sh --event "BacktoSchool"`.
+The first run alone gives a map, a time and a speed trace. Look at the start and the finish line on that map. If one of them does not lie at the real gate, press **Tune Gates** and move it. A comparison needs a second run.
 
-### Windows
+To keep your own events apart from this repository, start the app with `--workspace` and the path of another folder. Git ignores the folder of a new event in either case.
 
-```powershell
-.\.venv\Scripts\python.exe launch_app.py
-```
+## After each run
 
-### Command line
+Add decrypted Tesla MP4s, a SavedClips folder or a ZIP in **Paddock**. An upload never replaces an earlier recording, also when two ZIP files have the same name. The importer skips summary videos such as `event.mp4` and recognises overlapping saved windows. It warns about encrypted clips, also inside a ZIP. Include all cameras. The front, pillar, repeater and rear views each supply different evidence.
 
-Process an event without the browser:
+Processing needs the clips of all cameras for every run of the event, because the runs share one map. When a clip of an analysed run is missing on this computer, the app keeps the analysis and names the run.
+
+You can also copy extracted clips under `<event>/raw/` and process them from a terminal. Stop the dashboard first, because two programs must not process one event at the same time. The command does not start beside it.
 
 ```powershell
-.\.venv\Scripts\python.exe launch_app.py --process "CrazyTaxiway" --process-only
+.venv\Scripts\python launch_app.py --process "Event Folder" --process-only
 ```
 
-Run all test stages (telemetry, vision, slam, analytics, server, browser and video):
+The command prints the review that is described under [Check the evidence](#check-the-evidence). Without `--process-only` the dashboard opens after processing. `--skip-vision` gives an early result without the cone map. Do not judge cone distances from it.
 
-```powershell
-.\.venv\Scripts\python.exe -B tests/verify_raceapp.py --stage all
-```
+Then use the **Next run** tab.
 
-## 2. Between heats
+1. It shows the newest run by default.
+2. Settle flagged cones. The app never applies a penalty by itself. When the rear camera suggests a hit, watch the linked clip and press the number of cones that you hit, or **None**. For more than five, use the run table in **Paddock**.
+3. Press **Watch it** on the stretch to fix. The two runs play side by side from the entry of that stretch.
+4. Write the one thing that you will change and save it. After the next run the tab shows whether that stretch became faster.
 
-Use one event folder for each course layout, for example `CrazyTaxiway/`. Keep the original TeslaCam file names. Keep the clips of earlier heats in the `raw/` folder of the same event.
+## Compare two runs
 
-### Heat 1
-
-1. Click `+ Upload / Runs`, or open the `Paddock` tab. Click `+ New Event`, or choose the event of the day. Drop your decrypted TeslaCam `.mp4` files, `.zip` files or a whole `SavedClips/` folder on the upload area.
-2. `Auto-process immediately after upload` is checked by default. The app then does the following:
-   - It saves the clips in `<event>/raw/`. It skips the macOS `._*` files and `__MACOSX` folders, and the Tesla `event.mp4` summary files.
-   - It checks each clip for Tesla's encrypted format (the header `00 00 00 00 02` without `ftyp`). If an upload contains an encrypted clip, the app shows a warning and does not start automatic processing for that upload.
-   - It runs the four processing stages (section 3) and shows the progress. It finds the start line, the finish line and the runs without manual input.
-
-### Heat 2 and later
-
-1. Drop only the clips of the new heat, or the new `SavedClips/` folder, on the same event.
-2. The app then does the following:
-   - It removes duplicate copies of a clip. Tesla saves overlapping copies in `SavedClips`. The app keeps one clip for each time stamp and camera, and it prefers a complete clip that is not encrypted.
-   - It reuses the telemetry and cone detections of earlier heats. The cache key is the file path, size and modification time, so the app does not decode the earlier video again.
-   - It runs Cone-SLAM on all runs together against one cone map, so all heats share one coordinate frame. In the stored events this step took 0.25 to 0.83 s.
-3. Open `Heat Playbook` to see the corners where your runs differ most. Click `Ghost Race Corner` to align two runs at the entry of that corner. The video view then shows the two runs side by side. Use `Space` to play or pause, the left and right arrow keys to step one frame, and `C` to switch the video between the two runs. Check the distance to the mapped cones on the inside and outside of the corner.
-4. Open `Paddock`, then `Session Health`, to follow tire grip, front bite and power from heat to heat. A drop in grip can show hot tires. A drop in power can show a low battery charge.
+Choose Run A and Run B at the top of the page. **Cockpit** then shows the map, the video, the traces and the segments of both runs. **Heat Playbook** lists the segments where your runs differ most. Its button **Ghost Race Corner** loads the run named on the card as Run B and places both cars at the entry of that segment. Use `Space` to play or pause, the left and right arrow keys to step one frame, and `C` to switch the video between the two runs. The `?` button lists all keys.
 
 ![Telemetry traces, G-G diagram, course segments and Heat Playbook at CrazyTaxiway, comparing Run 11 with Run 8](docs/images/heat_playbook_gg.jpg)
 
-![Run matrix and Session Health chart of tire grip, front bite and power across the two heats at CrazyTaxiway](docs/images/session_health.jpg)
+**Session trends** in **Paddock** follow the measured load, the steering response and an estimate of power from heat to heat. Tyres, surface, line and battery charge all change these values, so treat a trend as a reason to look at the runs.
 
-### Official times, cone penalties, DNFs and gate changes
+![Run table and session trends across the two heats at CrazyTaxiway](docs/images/session_health.jpg)
 
-- Run matrix (`Paddock` tab): type the official time of a run in the `Official (s)` column, or click the cones (`+2s` each), the DNF flag or the notes of a run to edit them. When you save, the app recomputes only the analytics. It updates the ranking, the theoretical optimal lap and the coaching hints. Runs with a DNF or a cone penalty are left out of the clean best run.
-- Start and finish lines (`Tune Gates` on the course map): drag the start line or the finish line to its place, then click `Save & Recompute`. The app recomputes the telemetry, Cone-SLAM and the analytics without decoding the video again. It stores the lines in `configs/course_gates.json` and uses them in later processing.
+## Check the evidence
 
-### Video export (`Export MP4`)
+The review prints times, coverage and open checks for each run.
 
-Click `Export MP4` in the top bar. The app writes an H.264 MP4 file (`yuv420p`, `-movflags +faststart`) that most players can open. The video uses the tracks corrected by Cone-SLAM.
+```powershell
+.venv\Scripts\python launch_app.py --event CrazyTaxiway --review
+```
 
-- Layouts:
-  - three cameras: the front camera above the left and right side cameras, with the overlay and the maps,
-  - four cameras: the same, with the rear camera added and corrected with the rear lens calibration,
-  - front camera only, with the overlay,
-  - two runs side by side, aligned at the point chosen in the app.
-- Overlay: the G-G ball moves up under braking and down under acceleration, and to the side the driver feels in a corner. The app smooths it and updates it on every frame.
-- Quality:
-  - `master` (default): 2896 x 1628 pixels at 36 frames per second, or 2896 x 1946 pixels for four cameras, CRF 15,
-  - `high_1080p`: 1920 x 1080 pixels at 36 frames per second, CRF 17,
-  - `fast_720p`: 1280 x 720 pixels at 30 frames per second, CRF 20, for quick sharing at the event.
-- You can export the full run or one segment, in mph and ft or in km/h and m. The app shows the progress, plays the result in the page and offers the `.mp4` file for download.
+- **Coverage.** Compare the number of runs and the clock times with your own notes. A segment with less than 90 % recorded coverage is not compared, and the app says so.
+- **Gates.** The start and finish columns name the source of each time. In your own events this is `plane`, which means that the time comes from the fitted track where it crosses the gate line. The page calls it **Gate crossing**. In the demo events it is mostly `pillar` or `repeater`, which means that the left and the right camera of that kind each saw the timing head on its side. `gap_interpolation` (**Across gap** on the page) means that the crossing lies in a recording gap, and `endpoint_estimate` (**Extrapolated**) means that the recording ends before the gate. Both are less certain. A result without the cone map shows `course_projection` (**Projected**), which is a time from the track before the fit. The gate tuner on the map moves a gate and recalculates the event. It needs the clips.
+- **Cones.** A flag means that the rear camera no longer saw the cone at full height at its mapped place after the car passed. A cone that was moved but still stands gets no flag. Watch the clip before you enter a count. A small modelled distance alone does not prove a hit.
+- **Line.** **Check line** marks a run whose path through a segment is much shorter than in the other runs, so it may have missed a part of the course. The mark needs three runs. A wide line gets no mark. Look at the map before you compare with such a run.
 
-## 3. Processing stages
+## Enter results
 
-The app processes an event in four stages:
+Enter official times, cones, DNF, exclusions and notes in the run table of **Paddock**. Each edit is tied to its recording, so it survives a changed run number. Enter the time without the cone penalty, because the app adds 2 s per cone.
 
-1. Telemetry and sensor fusion (`raceapp/telemetry/`). The app reads the MP4 files and the SEI telemetry in them. It skips `event.mp4` files, removes duplicate clips and keeps a cache. It synchronises the six cameras, including the frame offset of the rear camera. It combines GPS with the acceleration and wheel speed data, finds the complete and partial runs, and times each run at the start and finish lines.
-2. Cone detection and mapping (`raceapp/vision/`). The app calibrates the ground plane of the front camera from the video. It uses the side repeater cameras and falls back to the pillar cameras when the repeater video is missing. It groups the cone detections of all runs into one cone map and finds the drivable corridor. It writes the cone observations to `cone_observations.json`.
-3. Cone-SLAM (`raceapp/telemetry/cone_slam.py`). This is a bundle adjustment. It combines the wheel speed and acceleration data with the cone observations of the front and side cameras and a weak link to GPS. It uses a robust (Cauchy) weighting and a banded solver (`scipy.linalg.solveh_banded`). It then rebuilds `course_reference.json`, times the runs again at the start and finish lines, and updates `cone_map.json` and `clearances/*.json` without decoding video.
-4. Analytics (`raceapp/analytics/`). The app filters the acceleration traces over 0.25 s and computes the lateral acceleration sustained over 0.8 s. It finds the corners, slaloms and braking zones. It builds the theoretical optimal lap, the Heat Playbook and the Session Health trends. It writes `event_bundle.json`, `runs/*.json` and `last_run_timings.json`.
+For many results, write `configs/reported-results.json` in the event folder.
 
-The app records the time of each stage in `processed/raceapp/last_run_timings.json`. It shows these times in `Paddock`, under `Event Diagnostics`, together with the Cone-SLAM quality card. On the course map, `Raw GPS` shows the corrected track together with the fused GPS track and the raw GPS track.
+```json
+{
+  "runs": [
+    {"run": 1, "launch": "09:05:00", "reported_seconds": 45.12},
+    {"run": 2, "start_file": "2027-01-10_09-17-00-front.mp4", "reported_seconds": 44.87, "cone_penalties": 1}
+  ]
+}
+```
 
-## 4. Accuracy in the stored data
+A row matches a run by its start file or by its launch time. The time of day at which a result was posted does not identify a run. When a file holds more than one run, give the launch time instead of the start file. Then press **Refresh Analytics Only** in **Paddock**.
 
-The table gives the Cone-SLAM quality values stored for the three events.
+Write one row for each run. A run without a matching row is shown as `Unmatched Pass`. **Event Diagnostics** in **Paddock** lists the rows with a launch time or a start file that matched no run.
 
-| Event | Runs | Cones | Held-out cone error | Cone scatter | Largest step error | Best run / optimal lap |
-|---|---|---:|---:|---:|---:|---:|
-| Salem TestnTune | 12 complete | 40 (40 active) | 1.30 to 0.90 m | 0.97 to 0.35 m (minus 64 %) | 0.021 m | 30.169 s / 29.750 s |
-| BacktoSchool | 1 complete, 1 partial | 81 (75 active) | 1.30 to 0.96 m | 0.60 to 0.31 m (minus 48 %) | 0.012 m | 50.677 s / 49.797 s |
-| CrazyTaxiway | 11 complete | 91 (83 active) | 1.28 to 0.89 m | 0.95 to 0.44 m (minus 54 %) | 0.019 m | 50.117 s / 48.572 s |
+An official count above zero in this file settles the camera flags of that run. A zero does not, because the analysis cannot tell it from a missing count. Enter the zero in the run table.
 
-The columns have the following meaning:
+## Files of one event
 
-- Cones: the number of cones in the cone map. The number in brackets is the number of cones that Cone-SLAM used.
-- Held-out cone error: the median distance between a cone observation and its mapped cone, before and after Cone-SLAM. It uses 20 % of the observation tracks (one cone seen in one run), which are left out of the fit.
-- Cone scatter: the median distance between the position of a cone seen in one run and its mapped position, before and after Cone-SLAM.
-- Largest step error: the largest difference between one step of the corrected track and the step given by the wheel speed and acceleration data.
-- Best run / optimal lap: telemetry times. The best runs are Run 10 (Salem TestnTune), Run 2 (BacktoSchool) and Run 8 (CrazyTaxiway).
+| File in `<event>/configs/` | Contents |
+| --- | --- |
+| `event.json` | Name and date |
+| `run_overrides.json` | Your entries from the run table |
+| `next_run_plans.json` | One plan for each run |
+| `course_gates.json` | Gates that you moved |
+| `reported-results.json` | Official results that you write by hand |
+| `timing_sightings.json` | Positions of the timing heads in single frames, marked by hand. With this file the side cameras time the gates. The app reads it and has no tool to make it. |
+| `landmark_sightings.json` | Positions of single cones in single frames, marked by hand. The app reads it and has no tool to make it. |
+| `rear-lens.json` | A rear camera calibration of your own. Without it the app uses the one in the code. |
+
+An entry changes the ranking and the **Next run** tab at once. The segments, the coaching and the optimal lap follow a few seconds later, because the app recalculates them in the background. That needs the caches of the last processing. A fresh clone has none. The app then keeps your entry and says that those parts stay as they were until you process the event again. The same happens after a processing that was interrupted. When you clear an entry, its old value stays on the page until the recalculation ends.
+
+## Export and share
+
+**Export MP4** renders the recorded cameras with a telemetry overlay, for a full run or one segment. Four layouts are available, with three cameras, four cameras, the front camera alone or two runs side by side. Each one needs the front-camera clips of its runs. The files go to `<event>/processed/raceapp/exports/`. Each render is a new file with its time in the name, so delete the ones that you no longer need. `--library` refreshes a local page that lists them.
+
+**Report** saves one HTML file with the analysis and the **Next run** tab of the newest run. It opens on a phone without the app and has no video. The file holds the position of the course, so share it only with people who may know it.
+
+## Limits
+
+[The reconstruction page](docs/reconstruction.md) gives the accuracy checks. Three limits matter most to a driver.
+
+- Segment times are recorded times. Lap differences use the official times when both runs have one.
+- Grip, balance and power figures are estimates that change with the line, the surface and the weather.
+- A plan that worked once is one observation. The outcome line says how much faster the stretch was, not why.

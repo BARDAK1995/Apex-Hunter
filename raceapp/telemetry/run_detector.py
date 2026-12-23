@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -26,6 +27,8 @@ from .fusion import (
     nose_time_advance,
     refine_consensus_centerline,
 )
+from raceapp.artifacts import trajectory_files
+
 from .ingest import ChainedStream, atomic_write_json
 
 # Standard SCCA autocross start-beam setback (~31 ft past standing launch rollout)
@@ -35,6 +38,7 @@ MIN_RUN_DISTANCE_M = 140.0
 MIN_RUN_PEAK_SPEED_MPS = 14.5
 MIN_PARTIAL_COVER_FRAC = 0.25
 MIN_PARTIAL_COVER_M = 100.0
+GATE_GUARD_S = 1.5
 
 
 @dataclass
@@ -48,6 +52,11 @@ class LaunchCandidate:
     length_m: float
     duration_s: float
     peak_speed_mps: float
+
+
+def matches_course_span(duration_s, distance_m, course_m):
+    """Require the same plausible pass length for geometric and observed gates."""
+    return duration_s > 8.0 and 0.78 * course_m <= distance_m <= 1.25 * course_m
 
 
 def _detect_standing_launches(fs: FusedStream, stream_idx: int) -> List[LaunchCandidate]:
@@ -134,7 +143,7 @@ def _detect_standing_launches(fs: FusedStream, stream_idx: int) -> List[LaunchCa
                 cool_idx = k
                 ended_at_clip_end = False
                 break
-            # Condition 3: Sustained 6 s low-effort coasting/return lane (catches Salem TestnTune coast-down before warm-up slalom!)
+            # Condition 3: Sustained 6 s low-effort coasting/return lane (catches a coast-down before a warm-up slalom)
             if w6_end <= max_end_idx:
                 max_ped_6 = float(ped[k:w6_end].max())
                 max_lat_6 = float(np.max(np.abs(lat_g[k:w6_end])))
@@ -282,7 +291,10 @@ def _resolve_manual_gate(
         return None
     # Explicit clip_relpath + pts_s takes precedence if coordinates are omitted
     if "east_m" in gate_cfg and "north_m" in gate_cfg and "heading_rad" in gate_cfg:
-        return float(gate_cfg["east_m"]), float(gate_cfg["north_m"]), float(gate_cfg["heading_rad"])
+        coords = tuple(float(gate_cfg[k]) for k in ("east_m", "north_m", "heading_rad"))
+        if not all(math.isfinite(value) for value in coords):
+            raise ValueError("Gate coordinates and heading must be finite.")
+        return coords
     clip_rel = gate_cfg.get("clip_relpath") or gate_cfg.get("file")
     pts_s = gate_cfg.get("pts_s") if "pts_s" in gate_cfg else gate_cfg.get("pts")
     if clip_rel and pts_s is not None:
@@ -294,7 +306,7 @@ def _resolve_manual_gate(
                 if any(Path(p).name.casefold() == clip_name for p in all_paths):
                     mask = fs.stream.clip_idx == pi
                     ts_p = fs.stream.clip_pts_s[mask]
-                    if len(ts_p) >= 2 and ts_p[0] - 0.1 <= pts_val <= ts_p[-1] + 0.1:
+                    if len(ts_p) >= 2:
                         # Adjust pts_val if specified on a secondary camera
                         cam_off = 0.0
                         for cam_k, p_rel in piece.files_by_cam.items():
@@ -302,11 +314,13 @@ def _resolve_manual_gate(
                                 cam_off = float(piece.cam_offsets_s.get(cam_k, 0.0))
                                 break
                         primary_pts = pts_val - cam_off
+                        if not ts_p[0] <= primary_pts <= ts_p[-1]:
+                            continue
                         e = float(np.interp(primary_pts, ts_p, fs.east_m[mask]))
                         n = float(np.interp(primary_pts, ts_p, fs.north_m[mask]))
-                        h = float(np.interp(primary_pts, ts_p, fs.heading_rad[mask]))
+                        h = float(np.interp(primary_pts, ts_p, np.unwrap(fs.heading_rad[mask])))
                         return e, n, h
-    return None
+    raise ValueError(f"Cannot locate gate {gate_cfg!r} in the available recordings.")
 
 
 def _project_onto_course(
@@ -397,8 +411,27 @@ def _build_run_entry_and_npz(
     primary_camera: str,
     traj_dir: Path,
 ) -> dict:
-    """Slice aligned arrays to [i_lo..i_hi], save trajectories/<run_id>.npz, return manifest entry."""
+    """Keep real samples on both sides of a provisional race interval.
+
+    Geometry refinement can move a gate across several samples. Retain the
+    surrounding exposures under the very same rigid alignment as the run.
+    The guard samples are for re-timing and playback, never extra race time.
+    """
     st = fs.stream
+    wall_start = st.wall_epoch(i_lo) + (t_origin - st.t_s[i_lo])
+    # A missing provisional finish does not invalidate the start. Keep
+    # pre-start exposures so both timing heads can still be triangulated.
+    if status in ("complete", "partial_finish"):
+        anchor = i_lo
+        i_lo = min(i_lo, int(np.searchsorted(st.t_s, t_origin - GATE_GUARD_S)))
+        if elapsed_s is not None:
+            end = t_origin + elapsed_s + GATE_GUARD_S
+            i_hi = max(i_hi, int(np.searchsorted(st.t_s, end, side="right")) - 1)
+        angle = heading_aligned[0] - fs.heading_rad[anchor]
+        c, s = math.cos(angle), math.sin(angle)
+        xy = np.column_stack((fs.east_m[i_lo:i_hi+1], fs.north_m[i_lo:i_hi+1]))
+        xy_aligned = (xy-xy[anchor-i_lo]) @ np.array([[c,-s],[s,c]]) + xy_aligned[0]
+        heading_aligned = fs.heading_rad[i_lo:i_hi+1] + angle
     sl = slice(i_lo, i_hi + 1)
 
     t_s = st.t_s[sl] - t_origin
@@ -462,7 +495,7 @@ def _build_run_entry_and_npz(
     ]
 
     # Wall clock at run start
-    wall_dt = datetime(1970, 1, 1) + timedelta(seconds=st.wall_epoch(i_lo))
+    wall_dt = datetime(1970, 1, 1) + timedelta(seconds=float(wall_start))
     start_wall_iso = wall_dt.isoformat(timespec="seconds")
     clock_str = wall_dt.strftime("%H:%M:%S")
 
@@ -474,6 +507,8 @@ def _build_run_entry_and_npz(
         np.diff(raw_north_m) - dt_r * 0.5 * (speed_mps[:-1] * np.cos(h_raw_r[:-1]) + speed_mps[1:] * np.cos(h_raw_r[1:])),
     )
     cont_r = (dt_r < 0.12) & (is_gap_after[:-1] == 0)
+    if elapsed_s is not None:
+        cont_r &= (t_s[:-1]>=0) & (t_s[1:]<=elapsed_s)
     run_jumps = int((res_r[cont_r] > 1.0).sum()) if int(cont_r.sum()) else 0
     run_max_jump = float(res_r[cont_r].max()) if int(cont_r.sum()) else 0.0
 
@@ -512,6 +547,7 @@ def _build_run_entry_and_npz(
         "status": status,
         "start_wall_iso": start_wall_iso,
         "clock_str": clock_str,
+        "timing": {"start_run_t": 0., "end_run_t": elapsed_s} if elapsed_s is not None else None,
         "elapsed_s": round(float(elapsed_s), 4) if elapsed_s is not None else None,
         "nose_corrected_s": round(float(nose_corrected_s), 4) if nose_corrected_s is not None else None,
         "covered_s_range": [round(float(covered_s_range[0]), 3), round(float(covered_s_range[1]), 3)],
@@ -529,6 +565,27 @@ def _build_run_entry_and_npz(
             "imu_delay_frames": int(fs.qa["imu_delay_frames"]),
         },
     }
+
+
+def _empty_detection(out_dir: Path, index: dict, reason: str) -> Tuple[dict, dict]:
+    # A copied event often contains portable results without local TeslaCam clips.
+    # Scanning an empty folder must leave that event fully browsable.
+    for name in ("runs_manifest.json", "event_bundle.json"):
+        old = out_dir / name
+        if old.is_file() and json.loads(old.read_bytes()).get("runs"):
+            raise ValueError(f"{reason} Kept prior results. Restore the originals in raw/ "
+                             "or use --event with --review to inspect the saved analysis.")
+    index["issues"].append({"relpath": "raw/", "code": "no_passes", "message": reason})
+    reference = {
+        "origin": index["origin"], "course_length_m": 0.0, "station_step_m": 1.0,
+        "reference_run_id": None, "s_m": [], "east_m": [], "north_m": [],
+        "heading_rad": [], "curvature_1pm": [], "start_gate": None, "finish_gate": None,
+    }
+    manifest = {"runs": []}
+    atomic_write_json(out_dir / "telemetry_index.json", index)
+    atomic_write_json(out_dir / "course_reference.json", reference)
+    atomic_write_json(out_dir / "runs_manifest.json", manifest)
+    return reference, manifest
 
 
 def detect_and_align_runs(
@@ -549,23 +606,7 @@ def detect_and_align_runs(
     primary_camera = str(index_obj.get("primary_camera", "front"))
 
     if not streams:
-        empty_ref = {
-            "origin": {"lat": origin_lat, "lon": origin_lon},
-            "course_length_m": 0.0,
-            "station_step_m": 1.0,
-            "reference_run_id": None,
-            "s_m": [],
-            "east_m": [],
-            "north_m": [],
-            "heading_rad": [],
-            "curvature_1pm": [],
-            "start_gate": None,
-            "finish_gate": None,
-        }
-        empty_manifest = {"runs": []}
-        atomic_write_json(out_dir / "course_reference.json", empty_ref)
-        atomic_write_json(out_dir / "runs_manifest.json", empty_manifest)
-        return empty_ref, empty_manifest
+        return _empty_detection(out_dir, index_obj, "No usable TeslaCam telemetry was found.")
 
     if progress_cb:
         progress_cb("telemetry", 0.56, f"Running kinematic-IMU-GPS trajectory fusion on {len(streams)} streams")
@@ -595,32 +636,16 @@ def detect_and_align_runs(
     if cfg_gates is None:
         gates_file = event_dir / "configs" / "course_gates.json"
         if gates_file.is_file():
-            try:
-                cfg_gates = json.loads(gates_file.read_text(encoding="utf-8-sig"))
-            except Exception:
-                cfg_gates = None
+            cfg_gates = json.loads(gates_file.read_text(encoding="utf-8-sig"))
+    if cfg_gates is not None and (not isinstance(cfg_gates, dict) or
+                                  (cfg_gates and not {"start_gate", "finish_gate"}.intersection(cfg_gates))):
+        raise ValueError("Expected start_gate or finish_gate in configs/course_gates.json.")
 
     manual_start = _resolve_manual_gate((cfg_gates or {}).get("start_gate"), fused_streams)
     manual_finish = _resolve_manual_gate((cfg_gates or {}).get("finish_gate"), fused_streams)
 
     if not all_launches and not (manual_start and manual_finish):
-        empty_ref = {
-            "origin": {"lat": origin_lat, "lon": origin_lon},
-            "course_length_m": 0.0,
-            "station_step_m": 1.0,
-            "reference_run_id": None,
-            "s_m": [],
-            "east_m": [],
-            "north_m": [],
-            "heading_rad": [],
-            "curvature_1pm": [],
-            "start_gate": None,
-            "finish_gate": None,
-        }
-        empty_manifest = {"runs": []}
-        atomic_write_json(out_dir / "course_reference.json", empty_ref)
-        atomic_write_json(out_dir / "runs_manifest.json", empty_manifest)
-        return empty_ref, empty_manifest
+        return _empty_detection(out_dir, index_obj, "No standing launch or complete pair of manual gates.")
 
     # Establish reference run & start/finish gates
     if all_launches:
@@ -741,10 +766,8 @@ def detect_and_align_runs(
         best_pair = None
         for ts_c, _, _ in s_hits:
             for tf_c, _, _ in f_hits:
-                if tf_c <= ts_c + 8.0:
-                    continue
                 d0, d1 = np.interp([ts_c, tf_c], t, fs.dist_m)
-                if 0.78 * course_len <= (d1 - d0) <= 1.25 * course_len:
+                if matches_course_span(tf_c - ts_c, d1 - d0, course_len):
                     if best_pair is None or abs((d1 - d0) - course_len) < abs(best_pair[2] - course_len):
                         best_pair = (ts_c, tf_c, d1 - d0)
 
@@ -785,7 +808,7 @@ def detect_and_align_runs(
             )
             add_claimed(cand.stream_idx, ts_c, tf_c)
         else:
-            # Partial finish (started at Start gate / launch, ended before Finish gate, e.g. BacktoSchool Run 1)
+            # Provisional partial finish. Both recorded timing heads may supersede this estimate.
             v_ids = np.flatnonzero(valid_p)
             s_lo = float(s_proj[v_ids[0]])
             s_hi = float(s_proj[v_ids[-1]])
@@ -822,7 +845,7 @@ def detect_and_align_runs(
     # Multi-run consensus auto-finish refinement:
     # Across N >= 2 complete runs, some drivers hold WOT 15-25m past the timing beam while
     # others lift right at the beam. Placing auto finish_gate at the 15th percentile of last-WOT
-    # positions locks onto the true finish beam before any run begins coasting.
+    # positions is a provisional estimate only, subject to a measured gate override.
     complete_recs = [r for r in matched_records if r["status"] == "complete" and not r.get("ended_at_clip_end")]
     if finish_src == "auto" and len(complete_recs) >= 2:
         ref_s_arr = np.asarray(course_ref["s_m"], dtype=np.float64)
@@ -904,6 +927,12 @@ def detect_and_align_runs(
                             rec["nose_corrected_s"] = t_nf - t_ns
                             rec["covered_s_range"] = (0.0, course_len)
 
+    # A timed plane can be oblique to the trajectory. Preserve the specified
+    # plane, rather than regenerating its normal from the reference car.
+    for name, gate in (("start_gate",manual_start), ("finish_gate",manual_finish)):
+        if gate is not None:
+            course_ref[name].update(east_m=gate[0], north_m=gate[1], heading_rad=gate[2])
+
     # Multi-run trimmed-median centerline refinement (N >= 3 complete runs):
     # Centers course_reference.json onto the smooth median lateral path across all aligned
     # complete runs so the reference centerline & start/finish gates sit dead-center through
@@ -929,7 +958,7 @@ def detect_and_align_runs(
             if int(vp.sum()) >= 20:
                 rec["ct_med"] = float(np.median(ct_new[vp]))
 
-    # Second pass: recover rolling/partial runs from unclaimed high-speed intervals
+    # Second pass: recover rolling/partial runs from unclaimed high-speed intervals (e.g. a recording that starts late)
     for s_idx, fs in enumerate(fused_streams):
         st = fs.stream
         t = st.t_s
@@ -1043,44 +1072,52 @@ def detect_and_align_runs(
     # Sort all detected runs chronologically and assign clean run_ids (run_01, run_02, ...)
     matched_records.sort(key=lambda r: r["wall_epoch"])
 
-    # Remove stale .npz trajectory files before writing current set
-    for old_npz in traj_dir.glob("*.npz"):
-        old_npz.unlink(missing_ok=True)
+    if not matched_records:
+        return _empty_detection(out_dir, index_obj, "No passes matched the detected course.")
 
-    runs_out: List[dict] = []
-    reference_run_id: Optional[str] = None
-    for idx, rec in enumerate(matched_records, 1):
-        run_id = f"run_{idx:02d}"
-        if rec["is_ref"]:
-            reference_run_id = run_id
-        entry = _build_run_entry_and_npz(
-            run_id=run_id,
-            run_number=idx,
-            activity_type=rec["activity_type"],
-            status=rec["status"],
-            fs=rec["fs"],
-            i_lo=rec["i_lo"],
-            i_hi=rec["i_hi"],
-            t_origin=rec["t_origin"],
-            elapsed_s=rec["elapsed_s"],
-            nose_corrected_s=rec["nose_corrected_s"],
-            covered_s_range=rec["covered_s_range"],
-            xy_aligned=rec["xy_al"],
-            heading_aligned=rec["h_al"],
-            se2_align=rec["se2"],
-            cross_track_med_m=rec["ct_med"],
-            primary_camera=primary_camera,
-            traj_dir=traj_dir,
-        )
-        runs_out.append(entry)
+    # Finish building every run before replacing any published trajectory.
+    # The manifest lists the active files, so older unused files need no deletion.
+    with tempfile.TemporaryDirectory(dir=out_dir, prefix=".detect-") as stage_name:
+        stage = Path(stage_name)
+        runs_out: List[dict] = []
+        reference_run_id: Optional[str] = None
+        for idx, rec in enumerate(matched_records, 1):
+            run_id = f"run_{idx:02d}"
+            if rec["is_ref"]:
+                reference_run_id = run_id
+            entry = _build_run_entry_and_npz(
+                run_id=run_id,
+                run_number=idx,
+                activity_type=rec["activity_type"],
+                status=rec["status"],
+                fs=rec["fs"],
+                i_lo=rec["i_lo"],
+                i_hi=rec["i_hi"],
+                t_origin=rec["t_origin"],
+                elapsed_s=rec["elapsed_s"],
+                nose_corrected_s=rec["nose_corrected_s"],
+                covered_s_range=rec["covered_s_range"],
+                xy_aligned=rec["xy_al"],
+                heading_aligned=rec["h_al"],
+                se2_align=rec["se2"],
+                cross_track_med_m=rec["ct_med"],
+                primary_camera=primary_camera,
+                traj_dir=stage / "trajectories",
+            )
+            runs_out.append(entry)
 
-    if reference_run_id is None and runs_out:
-        reference_run_id = runs_out[0]["run_id"]
-    course_ref["reference_run_id"] = reference_run_id
+        if reference_run_id is None and runs_out:
+            reference_run_id = runs_out[0]["run_id"]
+        course_ref["reference_run_id"] = reference_run_id
 
-    manifest = {"runs": runs_out}
-    atomic_write_json(out_dir / "course_reference.json", course_ref)
-    atomic_write_json(out_dir / "runs_manifest.json", manifest)
+        manifest = {"runs": runs_out}
+        atomic_write_json(stage / "course_reference.json", course_ref)
+        manifest["trajectory_files"] = trajectory_files(stage, manifest)
+        for source in (stage / "trajectories").glob("*.npz"):
+            source.replace(traj_dir / source.name)
+        (stage / "course_reference.json").replace(out_dir / "course_reference.json")
+        atomic_write_json(out_dir / "telemetry_index.json", index_obj)
+        atomic_write_json(out_dir / "runs_manifest.json", manifest)
 
     if progress_cb:
         n_comp = sum(1 for r in runs_out if r["status"] == "complete")

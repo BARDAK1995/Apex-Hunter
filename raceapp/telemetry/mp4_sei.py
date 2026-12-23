@@ -72,8 +72,6 @@ def _strip_emulation_prevention(data: bytes) -> bytes:
     return bytes(out)
 
 
-# The payload search (skip 0x42 padding, find the 0x69 marker, strip emulation-prevention bytes)
-# follows sei_extractor.py in https://github.com/teslamotors/dashcam .
 def extract_proto_payload(nal: bytes) -> Optional[bytes]:
     """Extract raw SeiMetadata protobuf bytes from a Tesla SEI NAL unit."""
     n = len(nal)
@@ -479,138 +477,6 @@ def _scan_packet_sei(fp, off: int, sz: int, prefix_bytes: int = 1024) -> Optiona
     return last_meta
 
 
-def extract_mp4_sei_sync_window(
-    path: Path,
-    target_t_s: Optional[float] = None,
-    window_frames: int = 420,
-) -> Dict[str, object]:
-    """Fast SEI extractor for non-primary camera cross-sync: scans only a ~12s window + endpoints.
-
-    Returns the exact same schema as extract_mp4_sei() (with exact container duration_s, packet_count,
-    and true clip-wide seq_start/seq_end via endpoint packets) while scanning ~6x fewer frames.
-    Falls back cleanly to full extract_mp4_sei() for short clips or sparse SEI.
-    """
-    path = Path(path)
-    with path.open("rb") as fp:
-        head = fp.read(16)
-        if is_encrypted_ttv_header(head):
-            raise EncryptedTTVError("Encrypted Tesla TTV clip — decrypt before upload")
-        fp.seek(0, 2)
-        fsize = fp.tell()
-        if fsize < 32:
-            raise CorruptMp4Error("File too small to be a valid MP4")
-
-        timescale, pts_ticks, offsets, sizes, duration_s = _parse_video_sample_table(fp, fsize)
-        n_pkt = len(sizes)
-        if n_pkt <= window_frames + 60:
-            # Short clip: scan all frames directly
-            pass_full = True
-        else:
-            pass_full = False
-
-        if pass_full:
-            pass  # handled below after closing fp
-
-        if not pass_full:
-            inv_ts = 1.0 / timescale
-            if target_t_s is not None and n_pkt > 0:
-                target_tick = target_t_s * timescale
-                # pts_ticks is nearly monotonic; fast binary-like scan or center estimate
-                c_idx = int(min(max(round((target_t_s / max(duration_s, 1e-3)) * (n_pkt - 1)), 0), n_pkt - 1))
-                # Refine c_idx locally if PTS differs from uniform spacing
-                if abs(pts_ticks[c_idx] - target_tick) > timescale * 1.5:
-                    c_idx = min(range(n_pkt), key=lambda k: abs(pts_ticks[k] - target_tick))
-            else:
-                c_idx = n_pkt // 2
-
-            half_w = window_frames // 2
-            lo = max(0, c_idx - half_w)
-            hi = min(n_pkt, lo + window_frames)
-            lo = max(0, hi - window_frames)
-
-            # Include first 2 and last 2 packets so seq_start/seq_end cover the full clip
-            pkt_indices: List[int] = []
-            for k in range(min(2, lo)):
-                pkt_indices.append(k)
-            pkt_indices.extend(range(lo, hi))
-            for k in range(max(hi, n_pkt - 2), n_pkt):
-                pkt_indices.append(k)
-
-            t_list: List[float] = []
-            seq_list: List[int] = []
-            spd_list: List[float] = []
-            str_list: List[float] = []
-            ax_list: List[float] = []
-
-            mm: Optional[mmap.mmap] = None
-            try:
-                mm = mmap.mmap(fp.fileno(), 0, access=mmap.ACCESS_READ)
-            except (OSError, ValueError):
-                mm = None
-
-            try:
-                u32 = _UNPACK_U32
-                for i in pkt_indices:
-                    off = offsets[i]
-                    sz = sizes[i]
-                    if mm is not None:
-                        if off + sz > fsize:
-                            sz = max(0, fsize - off)
-                        p = 0
-                        last_meta = None
-                        while p + 4 <= sz:
-                            nsz = u32(mm, off + p)[0]
-                            p += 4
-                            if nsz == 0 or p + nsz > sz:
-                                break
-                            nt = mm[off + p] & 31
-                            if nt == 6:
-                                if nsz >= 2 and mm[off + p + 1] == 0x05:
-                                    pl = extract_proto_payload(mm[off + p : off + p + nsz])
-                                    if pl:
-                                        try:
-                                            last_meta = decode_sei_proto(pl)
-                                        except (ValueError, IndexError, struct.error):
-                                            pass
-                            elif nt == 1 or nt == 5:
-                                if last_meta is not None:
-                                    break
-                            p += nsz
-                    else:
-                        last_meta = _scan_packet_sei(fp, off, sz)
-                    if last_meta is None:
-                        continue
-                    t_list.append(pts_ticks[i] * inv_ts)
-                    seq_list.append(last_meta[2])
-                    spd_list.append(last_meta[3])
-                    str_list.append(last_meta[5])
-                    ax_list.append(last_meta[13])
-            finally:
-                if mm is not None:
-                    mm.close()
-
-            if len(t_list) >= 60:
-                t_arr = np.asarray(t_list, dtype=np.float64)
-                order = np.argsort(t_arr, kind="mergesort")
-                return {
-                    "duration_s": duration_s,
-                    "packet_count": n_pkt,
-                    "sei_packet_count": n_pkt,
-                    "has_sei": True,
-                    "sync_only": True,
-                    "arrays": {
-                        "t_s": t_arr[order],
-                        "seq": np.asarray(seq_list, dtype=np.int64)[order],
-                        "speed_mps": np.asarray(spd_list, dtype=np.float64)[order],
-                        "steer_deg": np.asarray(str_list, dtype=np.float64)[order],
-                        "ax": np.asarray(ax_list, dtype=np.float64)[order],
-                    },
-                }
-
-    # Short clip or sparse SEI inside window -> full extraction
-    return extract_mp4_sei(path)
-
-
 def extract_mp4_sei(path: Path) -> Dict[str, object]:
     """Extract all Tesla SEI telemetry packets from an MP4 file.
 
@@ -626,7 +492,7 @@ def extract_mp4_sei(path: Path) -> Dict[str, object]:
     with path.open("rb") as fp:
         head = fp.read(16)
         if is_encrypted_ttv_header(head):
-            raise EncryptedTTVError("Encrypted Tesla TTV clip — decrypt before upload")
+            raise EncryptedTTVError("Encrypted Tesla clip. Decrypt it before you upload it.")
         fp.seek(0, 2)
         fsize = fp.tell()
         if fsize < 32:

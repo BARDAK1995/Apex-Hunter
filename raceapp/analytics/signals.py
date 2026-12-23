@@ -18,11 +18,6 @@ SUSTAINED_BRAKE_WINDOW_S = 0.4
 STEER_YAW_LEAD_S = 0.055  # Empirically measured ~2-frame steering-to-yaw lead at 36 Hz
 
 
-def _trapz(y: np.ndarray, x: np.ndarray) -> float:
-    fn = getattr(np, "trapezoid", None) or np.trapz
-    return float(fn(y, x))
-
-
 def _continuous_blocks(n: int, valid_step: np.ndarray) -> list[np.ndarray]:
     if n == 0:
         return []
@@ -92,6 +87,15 @@ def _centered_window_mean_by_block(
         if np.any(good):
             avg[good] = (_integral_at(b[good]) - _integral_at(a[good])) / win[good]
         out[blk] = avg
+    return out
+
+
+def _lag_within_blocks(t_s: np.ndarray, values: np.ndarray, valid_step: np.ndarray, lag_s: float) -> np.ndarray:
+    """Match response to its input. A new block needs its own history after a dropout."""
+    out = np.full(len(t_s), np.nan)
+    for block in _continuous_blocks(len(t_s), valid_step):
+        t = t_s[block]
+        out[block] = np.interp(t - lag_s, t, values[block], left=np.nan, right=np.nan)
     return out
 
 
@@ -287,7 +291,13 @@ def prepare_run_signals(traj: dict[str, np.ndarray], run_meta: dict[str, Any]) -
     raw_north_m = np.asarray(traj.get("raw_north_m", north_m), dtype=np.float64)
     gps_east_m = np.asarray(traj["gps_east_m"], dtype=np.float64) if "gps_east_m" in traj else None
     gps_north_m = np.asarray(traj["gps_north_m"], dtype=np.float64) if "gps_north_m" in traj else None
-    heading_rad = np.unwrap(np.asarray(traj["heading_rad"], dtype=np.float64))
+    course_rad = np.unwrap(np.asarray(traj["heading_rad"],dtype=np.float64))
+    sideslip = np.asarray(traj.get("sideslip_rad",np.zeros(n)),dtype=float)
+    heading_rad = course_rad-sideslip
+    timing = run_meta.get("timing") if run_meta.get("status")=="complete" else None
+    timed = np.ones(n,bool)
+    if timing:
+        timed = (t_s>=timing["start_run_t"])&(t_s<=timing["end_run_t"])
     speed_mps = np.maximum(0.0, np.asarray(traj["speed_mps"], dtype=np.float64))
     lat_g_raw = np.asarray(traj["lat_g"], dtype=np.float64).copy()
     lon_g_raw = np.asarray(traj["lon_g"], dtype=np.float64).copy()
@@ -325,6 +335,7 @@ def prepare_run_signals(traj: dict[str, np.ndarray], run_meta: dict[str, Any]) -
     lon_g_smooth = lon_g
     speed_smooth = np.maximum(0.0, _smooth_by_block(speed_mps, valid_step, window=7, poly=2))
     steer_smooth = _smooth_by_block(steer_deg, valid_step, window=7, poly=2)
+    steering_at_response = _lag_within_blocks(t_s, steer_smooth, valid_step, STEER_YAW_LEAD_S)
     heading_smooth = _smooth_by_block(heading_rad, valid_step, window=9, poly=2)
 
     yaw_rate_rad_s = _derivative_by_block(t_s, heading_smooth, valid_step)
@@ -362,7 +373,14 @@ def prepare_run_signals(traj: dict[str, np.ndarray], run_meta: dict[str, Any]) -
         "raw_north_m": raw_north_m,
         "gps_east_m": gps_east_m,
         "gps_north_m": gps_north_m,
+        "timed": timed,
+        "timing": timing,
         "heading_rad": heading_rad,
+        "course_deg": np.rad2deg(course_rad)%360.,
+        "sideslip_deg": np.rad2deg(sideslip),
+        "roll_deg": np.rad2deg(traj.get("roll_rad",np.zeros(n))),
+        "pitch_deg": np.rad2deg(traj.get("pitch_rad",np.zeros(n))),
+        "motion_support": traj.get("motion_support",np.zeros(n)),
         "heading_deg": np.rad2deg(heading_rad) % 360.0,
         "speed_mps": speed_mps,
         "speed_mph": speed_mps * MPH_PER_MPS,
@@ -380,6 +398,7 @@ def prepare_run_signals(traj: dict[str, np.ndarray], run_meta: dict[str, Any]) -
         "brake_flag": brake_flag,
         "steer_deg": steer_deg,
         "steer_smooth": steer_smooth,
+        "steering_at_response": steering_at_response,
         "steer_rate_deg_s": steer_rate_deg_s,
         "yaw_rate_rad_s": yaw_rate_rad_s,
         "kappa": kappa,
@@ -389,7 +408,7 @@ def prepare_run_signals(traj: dict[str, np.ndarray], run_meta: dict[str, Any]) -
         "valid_step": valid_step,
         "is_gap_after": is_gap_after,
         "brake_states": brake_states,
-        "understeer_deg": np.zeros(n, dtype=np.float64),
+        "understeer_deg": np.full(n, np.nan, dtype=np.float64),
     }
 
 
@@ -397,9 +416,8 @@ def fit_ackermann_gain(prepared_runs: list[dict[str, Any]]) -> dict[str, float]:
     """Calibrate low-lateral-G neutral steering gain k_ack (deg_wheel per 1/m curvature) across the event."""
     samples_k: list[np.ndarray] = []
     for sig in prepared_runs:
-        t_s = sig["t_s"]
-        valid = np.r_[sig["valid_step"], True]
-        steer_lagged = np.interp(t_s - STEER_YAW_LEAD_S, t_s, sig["steer_smooth"])
+        valid = sig["timed"]
+        steer_lagged = sig["steering_at_response"]
         v = sig["speed_smooth"]
         lat = np.abs(sig["lat_g_smooth"])
         kap = sig["kappa"]
@@ -426,16 +444,17 @@ def fit_ackermann_gain(prepared_runs: list[dict[str, Any]]) -> dict[str, float]:
 def compute_understeer_proxy(sig: dict[str, Any], k_ack_deg_per_1pm: float) -> np.ndarray:
     """Compute signed understeer/oversteer proxy in steering-wheel degrees.
 
-    Positive = understeer / front push (more wheel input than path curvature produced).
-    Negative = oversteer / rear rotation (tighter path curvature than neutral steering, or countersteer).
+    Positive means more wheel input than the neutral curvature fit predicts.
+    Negative includes countersteer and transient responses. Tire slip is unobserved.
+    Inactive or unsupported samples are missing, so they cannot dilute percentiles.
     """
     t_s = sig["t_s"]
-    steer_lagged = np.interp(t_s - STEER_YAW_LEAD_S, t_s, sig["steer_smooth"])
+    steer_lagged = sig["steering_at_response"]
     kap = sig["kappa"]
     v = sig["speed_smooth"]
     lat = np.abs(sig["lat_g_smooth"])
     active = (v > 5.0) & (lat > 0.25) & (np.abs(kap) > 0.003)
-    us = np.zeros_like(t_s, dtype=np.float64)
+    us = np.full_like(t_s, np.nan, dtype=np.float64)
     sgn = np.sign(kap[active])
     raw_us = sgn * steer_lagged[active] - k_ack_deg_per_1pm * np.abs(kap[active])
     us[active] = np.clip(raw_us, -90.0, 120.0)
@@ -456,10 +475,15 @@ def project_run_to_course(
       - strict temporal monotonicity with bounded forward time step
     """
     s_grid = np.asarray(course_ref["s_m"], dtype=np.float64)
-    cx = np.asarray(course_ref["east_m"], dtype=np.float64)
-    cy = np.asarray(course_ref["north_m"], dtype=np.float64)
-    ch = np.asarray(course_ref["heading_rad"], dtype=np.float64)
+    cx,cy,ch = (np.array(course_ref[k],dtype=float) for k in ("east_m","north_m","heading_rad"))
     m = len(s_grid)
+    anchors = {}
+    if sig.get("timing"):
+        for j,kind in ((0,"start"),(m-1,"end")):
+            gate = course_ref.get("start_gate" if j==0 else "finish_gate")
+            if gate:
+                cx[j],cy[j],ch[j] = gate["east_m"],gate["north_m"],gate["heading_rad"]
+            anchors[j] = sig["timing"][kind+"_run_t"]
 
     t_s = sig["t_s"]
     px = sig["east_m"]
@@ -496,6 +520,15 @@ def project_run_to_course(
         sj = s_grid[j]
         if sj < s_lo_hint or sj > s_hi_hint:
             continue
+        if j in anchors:
+            # A fitted gate is a continuous-time event. The centreline spline
+            # need not have the same endpoint tangent, especially on angled gates.
+            tc = anchors[j]
+            k = np.searchsorted(t_s,tc)
+            t_at_s[j] = tc
+            is_gap_at_s[j] = (0<k<len(t_s) and not valid_step[k-1]) or tc<t_s[0] or tc>t_s[-1]
+            last_t,last_j = tc,j
+            continue
         dx = px - cx[j]
         dy = py - cy[j]
         u = dx * tx[j] + dy * ty[j]
@@ -505,7 +538,6 @@ def project_run_to_course(
         # Normal plane crossings: u[i] <= 0 < u[i+1]
         cross_idx = np.flatnonzero((u[:-1] <= 0.0) & (u[1:] > 0.0))
 
-        # Boundary fallback at very first or very last station if car starts/stops within 1.5 m of gate
         best_cand: tuple[float, float, float, bool] | None = None  # (score, tc, lat_c, gap_c)
 
         ds = float(s_grid[j] - s_grid[last_j]) if last_j >= 0 else 1.0
@@ -518,6 +550,8 @@ def project_run_to_course(
                 continue
             frac = -u[i] / denom
             tc = float(t_s[i] + frac * (t_s[i + 1] - t_s[i]))
+            if anchors and not anchors[0]<tc<anchors[m-1]:
+                continue
             lat_c = float(lat[i] + frac * (lat[i + 1] - lat[i]))
             dot_c = float(dot[i] + frac * (dot[i + 1] - dot[i]))
             if abs(lat_c) > max_lat_m or dot_c < 0.35:
@@ -534,19 +568,6 @@ def project_run_to_course(
             if best_cand is None or score < best_cand[0]:
                 best_cand = (score, tc, lat_c, gap_c)
 
-        # If exact boundary station (first or last in range) didn't cross cleanly, allow close endpoint snap (<1.5 m)
-        if best_cand is None and (j == 0 or j == m - 1):
-            near = np.flatnonzero((np.abs(u) <= 1.8) & (np.abs(lat) <= max_lat_m) & (dot >= 0.35))
-            if len(near):
-                if last_t > -1e9:
-                    near = near[t_s[near] >= last_t - 0.04]
-                if len(near):
-                    idx_min = near[int(np.argmin(np.abs(u[near]) + 0.25 * np.abs(lat[near])))]
-                    tc = float(t_s[idx_min])
-                    if last_t < -1e9 or (tc - last_t <= max_dt_jump):
-                        gap_c = bool(idx_min > 0 and not valid_step[idx_min - 1])
-                        best_cand = (0.0, tc, float(lat[idx_min]), gap_c)
-
         if best_cand is not None:
             _, tc, lat_c, gap_c = best_cand
             t_at_s[j] = tc
@@ -555,11 +576,10 @@ def project_run_to_course(
             last_t = max(last_t, tc)
             last_j = j
 
-    # Fill tiny 1-3 m interior dropout holes where car momentarily grazed outside normal plane
+    # Interpolate missing stations over short spans. Preserve missing sensor support.
     valid_mask = np.isfinite(t_at_s)
     if valid_mask.sum() >= 2:
         v_idx = np.flatnonzero(valid_mask)
-        first_v, last_v = int(v_idx[0]), int(v_idx[-1])
         # Interpolate interior missing stations only if gap in s <= 8 m
         for a, b in zip(v_idx, v_idx[1:]):
             if 1 < b - a <= 8:
@@ -573,6 +593,10 @@ def project_run_to_course(
         v_idx = np.flatnonzero(valid_mask)
         t_mon = np.maximum.accumulate(t_at_s[v_idx])
         t_at_s[v_idx] = t_mon
+        # An interpolated station can be inside a time gap even when the
+        # stations on both sides were measured.
+        idx = np.clip(np.searchsorted(t_s, t_mon) - 1, 0, len(t_s) - 2)
+        is_gap_at_s[v_idx] |= ~valid_step[idx] & (t_mon > t_s[idx]) & (t_mon < t_s[idx+1])
         covered = [float(s_grid[v_idx[0]]), float(s_grid[v_idx[-1]])]
     else:
         covered = [0.0, 0.0]
@@ -647,7 +671,7 @@ def project_run_to_course(
         keep = np.r_[True, np.diff(tv) > 1e-9]
         tv_u, sv_u = tv[keep], sv[keep]
         if len(tv_u) >= 2:
-            in_span = (t_s >= tv_u[0] - 0.05) & (t_s <= tv_u[-1] + 0.05)
+            in_span = (t_s>=tv_u[0]) & (t_s<=tv_u[-1])
             s_of_t[in_span] = np.interp(t_s[in_span], tv_u, sv_u)
 
     # Shift projected times so run start at s=0 (or first covered station) is t_rel = 0 for complete runs
@@ -663,6 +687,8 @@ def project_run_to_course(
         "x": x_s,
         "y": y_s,
         "heading_rad": h_s,
+        "course_deg": (np.rad2deg(h_s)+sample_arr(sig["sideslip_deg"]))%360.,
+        **{k:sample_arr(sig[k]) for k in ("roll_deg","pitch_deg","sideslip_deg","motion_support")},
         "heading_deg": np.where(valid_mask, np.rad2deg(h_s) % 360.0, np.nan),
         "speed_mps": v_s,
         "speed_mph": v_s * MPH_PER_MPS,

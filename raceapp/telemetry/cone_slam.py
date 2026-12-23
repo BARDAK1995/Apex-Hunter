@@ -1,18 +1,9 @@
-"""Joint Visual-Inertial Cone-SLAM Bundle Adjustment for autocross trajectory & timing refinement.
+"""Sparse visual-inertial bundle adjustment for autocross.
 
-Couples high-rate wheel-speed + IMU-yaw odometry with anisotropic body-frame cone observations
-(close front-camera tracks + GPS-free calibrated side-camera abeam passages) via O(N) banded-matrix
-IRLS bundle adjustment (scipy.linalg.solveh_banded, <1.5 s/event).
-
-Key properties:
-  - Strictly idempotent: preserves Stage-1 GPS+IMU poses in trajectories/<run_id>.npz as
-    (gps_east_m, gps_north_m, gps_heading_rad) and initializes landmarks directly from those
-    Stage-1 poses + pose-invariant body-frame cone_observations.json.
-  - Exact coupled 2D anisotropic banded Hessian (half-bandwidth = 2 on interleaved [E_0, N_0, ...])
-    so diagonal headings accurately separate tight lateral sigma_y from longitudinal sigma_x.
-  - Continuous-time GPS prior (dt_k / sigma_gps_1s^2) prevents 36 Hz sample-rate over-stiffening.
-  - Preserves physical wheel-speed path length and kinematic smoothness (max step err < 0.03 m).
-  - Computes unbiased 20% held-out cone-track cross-validation metrics alongside production BA.
+Fit heading, translation and static landmarks together, with a separate
+travel direction for odometry. Stage-1 trajectories remain immutable.
+Track-level validation withholds whole run/marker measurements after
+association. It does not test the detector or provide surveyed coordinates.
 """
 from __future__ import annotations
 
@@ -26,29 +17,31 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
-from scipy.linalg import solveh_banded
 from scipy.spatial import cKDTree
+
+from raceapp.artifacts import trajectory_files, verify_observations, verify_trajectories, vision_files
 
 from .fusion import (
     DEFAULT_VEHICLE_LENGTH_M,
     build_course_reference,
     find_gate_crossings,
     nose_time_advance,
+    GAP_STEP_S,
+    motion_steps,
     refine_consensus_centerline,
 )
 from .ingest import atomic_write_json
 
-# Banded BA tuning parameters (physically grounded in Model 3 telemetry & camera geometry)
-SIGMA_KIN_CONT_M = 0.022      # Continuous 36 Hz wheel-speed + IMU step std (m)
+# Joint fit uncertainties for the 36 Hz trajectory and the camera rays.
+SIGMA_KIN_CONT_M = 0.010      # Continuous 36 Hz wheel-speed + IMU step std (m)
 SIGMA_GPS_1S_M = 2.0          # Continuous-time 1-second GPS+IMU prior std (m)
 SIGMA_YAW_STEP_RAD = 0.0025   # Smooth per-frame yaw correction step std (~0.14 deg)
 SIGMA_YAW_1S_RAD = 0.028      # Continuous-time 1-second yaw prior std (~1.6 deg)
-MAX_YAW_CORR_RAD = math.radians(2.2)
 CAUCHY_SCALE_SIGMA = 2.5      # Anisotropic Mahalanobis Cauchy robust scale
 MAX_INLIER_DIST_M = 4.5       # Hard reject gross misassociations / knocked cones
-MIN_SIGMA_X_M = 0.15
-MIN_SIGMA_Y_M = 0.12
-N_BA_ITERS = 4
+MIN_SIGMA_X_M = 0.09
+MIN_SIGMA_Y_M = 0.055
+N_BA_ITERS = 7
 
 
 def _emit(progress_cb: Optional[Callable[..., Any]], pct: float, message: str) -> None:
@@ -97,7 +90,9 @@ def _pack_run_observations(
     sx: List[float] = []
     sy: List[float] = []
     wt: List[float] = []
+    rays = []
     is_side: List[int] = []
+    is_rear: List[bool] = []
 
     for o in obs_list:
         cid_str = str(o.get("cone_id", ""))
@@ -118,7 +113,9 @@ def _pack_run_observations(
             k = int(np.searchsorted(t_s, float(o["t_s"])))
         else:
             continue
-        k = max(0, min(n - 1, k))
+        if not 0<=k<n:
+            continue
+        rays.append(float(o.get("ray_rad",0.)))
         cids.append(cone_to_idx[cid_str])
         k_idx.append(k)
         xb.append(x_val)
@@ -127,16 +124,19 @@ def _pack_run_observations(
         sy.append(max(MIN_SIGMA_Y_M, sy_val))
         wt.append(w_val)
         is_side.append(1 if o.get("is_side_cam") else 0)
+        is_rear.append(o.get("cam") == "back")
 
     return {
         "cone_idx": np.asarray(cids, dtype=np.int32),
         "k_idx": np.asarray(k_idx, dtype=np.int32),
         "x_b": np.asarray(xb, dtype=np.float64),
         "y_b": np.asarray(yb, dtype=np.float64),
+        "ray": np.asarray(rays),
         "sigma_x": np.asarray(sx, dtype=np.float64),
         "sigma_y": np.asarray(sy, dtype=np.float64),
         "weight": np.asarray(wt, dtype=np.float64),
         "is_side": np.asarray(is_side, dtype=np.uint8),
+        "is_rear": np.asarray(is_rear, dtype=bool),
     }
 
 
@@ -167,7 +167,7 @@ def _solve_landmarks(
         all_cidx.append(obs["cone_idx"])
         all_pe.append(e[k] + de)
         all_pn.append(n[k] + dn)
-        all_h.append(hk)
+        all_h.append(hk+obs["ray"])
         all_sx.append(obs["sigma_x"])
         all_sy.append(obs["sigma_y"])
         all_wt.append(obs["weight"])
@@ -238,230 +238,6 @@ def _solve_landmarks(
     return lm
 
 
-def _solve_run_positions_banded(
-    t_s: np.ndarray,
-    speed_mps: np.ndarray,
-    is_gap_after: np.ndarray,
-    e_gps: np.ndarray,
-    n_gps: np.ndarray,
-    e_cur: np.ndarray,
-    n_cur: np.ndarray,
-    h_cur: np.ndarray,
-    obs: Dict[str, np.ndarray],
-    landmarks: np.ndarray,
-    active_cone_mask: np.ndarray,
-    n_irls: int = 2,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Solve exact coupled 2D anisotropic banded pose graph (half-bandwidth=2) for one run."""
-    n = len(t_s)
-    if n < 3:
-        return e_cur.copy(), n_cur.copy()
-
-    v = np.maximum(speed_mps, 0.0)
-    dt = np.diff(t_s)
-    is_gap = (dt >= 0.12) | (is_gap_after[:-1] != 0)
-    stationary = (v[:-1] < 0.15) & (v[1:] < 0.15)
-
-    # Exact trapezoidal kinematic odometry increments using current heading
-    de_kin = dt * 0.5 * (v[:-1] * np.sin(h_cur[:-1]) + v[1:] * np.sin(h_cur[1:]))
-    dn_kin = dt * 0.5 * (v[:-1] * np.cos(h_cur[:-1]) + v[1:] * np.cos(h_cur[1:]))
-    de_kin = np.where(stationary, 0.0, de_kin)
-    dn_kin = np.where(stationary, 0.0, dn_kin)
-
-    sigma_kin = np.where(is_gap, np.maximum(0.30, 1.5 * dt), np.where(stationary, 0.005, SIGMA_KIN_CONT_M))
-    w_kin = 1.0 / (sigma_kin * sigma_kin)
-
-    # Continuous-time GPS+IMU prior weight per sample (prevents 36 Hz over-stiffening)
-    dt_node = np.empty(n, dtype=np.float64)
-    dt_node[0] = min(dt[0], 0.10)
-    dt_node[-1] = min(dt[-1], 0.10)
-    dt_node[1:-1] = np.minimum(0.5 * (dt[:-1] + dt[1:]), 0.10)
-    w_gps = dt_node / (SIGMA_GPS_1S_M * SIGMA_GPS_1S_M)
-
-    # Pre-build base kinematic + GPS banded matrix and RHS (reused across IRLS sub-iterations)
-    m2 = 2 * n
-    base_diag = np.zeros(m2, dtype=np.float64)
-    base_sup2 = np.zeros(m2, dtype=np.float64)
-    base_rhs = np.zeros(m2, dtype=np.float64)
-
-    # GPS prior on even (E) and odd (N) entries
-    base_diag[0::2] = w_gps
-    base_diag[1::2] = w_gps
-    base_rhs[0::2] = w_gps * e_gps
-    base_rhs[1::2] = w_gps * n_gps
-
-    # Kinematic step constraints (stride 2)
-    base_diag[0 : m2 - 2 : 2] += w_kin
-    base_diag[2:m2:2] += w_kin
-    base_sup2[2:m2:2] = -w_kin
-    base_rhs[0 : m2 - 2 : 2] -= w_kin * de_kin
-    base_rhs[2:m2:2] += w_kin * de_kin
-
-    base_diag[1 : m2 - 1 : 2] += w_kin
-    base_diag[3:m2:2] += w_kin
-    base_sup2[3:m2:2] = -w_kin
-    base_rhs[1 : m2 - 1 : 2] -= w_kin * dn_kin
-    base_rhs[3:m2:2] += w_kin * dn_kin
-
-    # Filter observations to active cones (multi-run static cones when N_runs >= 2)
-    if len(obs["cone_idx"]) == 0:
-        ab = np.zeros((3, m2), dtype=np.float64)
-        ab[0, :] = base_sup2
-        ab[2, :] = base_diag
-        sol = solveh_banded(ab, base_rhs, lower=False, overwrite_ab=True, overwrite_b=True)
-        return sol[0::2], sol[1::2]
-
-    keep = active_cone_mask[obs["cone_idx"]]
-    if not np.any(keep):
-        ab = np.zeros((3, m2), dtype=np.float64)
-        ab[0, :] = base_sup2
-        ab[2, :] = base_diag
-        sol = solveh_banded(ab, base_rhs, lower=False, overwrite_ab=True, overwrite_b=True)
-        return sol[0::2], sol[1::2]
-
-    cidx = obs["cone_idx"][keep]
-    k_obs = obs["k_idx"][keep]
-    xb = obs["x_b"][keep]
-    yb = obs["y_b"][keep]
-    sx = obs["sigma_x"][keep]
-    sy = obs["sigma_y"][keep]
-    wt = obs["weight"][keep]
-
-    hk = h_cur[k_obs]
-    de_obs, dn_obs = _body_to_world_delta(hk, xb, yb)
-    p_obs_e = landmarks[cidx, 0] - de_obs
-    p_obs_n = landmarks[cidx, 1] - dn_obs
-
-    s = np.sin(hk)
-    c = np.cos(hk)
-    s2 = s * s
-    c2 = c * c
-    sc = s * c
-    inv_sx2 = wt / (sx * sx)
-    inv_sy2 = wt / (sy * sy)
-
-    e_est = e_cur.copy()
-    n_est = n_cur.copy()
-    ab = np.zeros((3, m2), dtype=np.float64)
-
-    for _ in range(n_irls):
-        re = e_est[k_obs] - p_obs_e
-        rn = n_est[k_obs] - p_obs_n
-        dist_euc = np.hypot(re, rn)
-        rx, ry = _world_to_body_delta(hk, re, rn)
-        maha2 = (rx / sx) ** 2 + (ry / sy) ** 2
-        rho = 1.0 / (1.0 + maha2 / (CAUCHY_SCALE_SIGMA ** 2))
-        rho = np.where(dist_euc <= MAX_INLIER_DIST_M, rho, 0.0)
-
-        wx = inv_sx2 * rho
-        wy = inv_sy2 * rho
-        w_ee = wx * s2 + wy * c2
-        w_nn = wx * c2 + wy * s2
-        w_en = (wx - wy) * sc
-
-        diag = base_diag.copy()
-        sup1 = np.zeros(m2, dtype=np.float64)
-        rhs = base_rhs.copy()
-
-        # Accumulate anisotropic cone factors into interleaved (2k, 2k+1) entries
-        add_ee = np.bincount(k_obs, weights=w_ee, minlength=n)
-        add_nn = np.bincount(k_obs, weights=w_nn, minlength=n)
-        add_en = np.bincount(k_obs, weights=w_en, minlength=n)
-        add_re = np.bincount(k_obs, weights=w_ee * p_obs_e + w_en * p_obs_n, minlength=n)
-        add_rn = np.bincount(k_obs, weights=w_en * p_obs_e + w_nn * p_obs_n, minlength=n)
-
-        diag[0::2] += add_ee
-        diag[1::2] += add_nn
-        sup1[1::2] = add_en  # H[2k, 2k+1] lives at ab[1, 2k+1]
-        rhs[0::2] += add_re
-        rhs[1::2] += add_rn
-
-        ab[0, :] = base_sup2
-        ab[1, :] = sup1
-        ab[2, :] = diag
-        sol = solveh_banded(ab, rhs, lower=False, overwrite_ab=False, overwrite_b=True)
-        e_est = sol[0::2]
-        n_est = sol[1::2]
-
-    return e_est, n_est
-
-
-def _solve_run_yaw_banded(
-    t_s: np.ndarray,
-    is_gap_after: np.ndarray,
-    h_gps: np.ndarray,
-    e_cur: np.ndarray,
-    n_cur: np.ndarray,
-    h_cur: np.ndarray,
-    obs: Dict[str, np.ndarray],
-    landmarks: np.ndarray,
-    active_cone_mask: np.ndarray,
-) -> np.ndarray:
-    """Gentle smoothly-varying heading refinement delta_psi(t) from close cone observations."""
-    n = len(t_s)
-    if n < 3 or len(obs["cone_idx"]) == 0:
-        return h_cur.copy()
-
-    # Use only close-to-mid cones (<= 18m) so noisy distant sightings don't torque yaw
-    ranges = np.hypot(obs["x_b"], obs["y_b"])
-    keep = active_cone_mask[obs["cone_idx"]] & (ranges <= 18.0) & (ranges >= 1.5)
-    if int(keep.sum()) < 8:
-        return h_cur.copy()
-
-    cidx = obs["cone_idx"][keep]
-    k_obs = obs["k_idx"][keep]
-    xb = obs["x_b"][keep]
-    yb = obs["y_b"][keep]
-    sx = obs["sigma_x"][keep]
-    sy = obs["sigma_y"][keep]
-    wt = obs["weight"][keep]
-
-    hk = h_cur[k_obs]
-    de_obs, dn_obs = _body_to_world_delta(hk, xb, yb)
-    re = (e_cur[k_obs] + de_obs) - landmarks[cidx, 0]
-    rn = (n_cur[k_obs] + dn_obs) - landmarks[cidx, 1]
-    dist_euc = np.hypot(re, rn)
-    rx, ry = _world_to_body_delta(hk, re, rn)
-    maha2 = (rx / sx) ** 2 + (ry / sy) ** 2
-    rho = 1.0 / (1.0 + maha2 / (CAUCHY_SCALE_SIGMA ** 2))
-    rho = np.where(dist_euc <= MAX_INLIER_DIST_M, rho, 0.0)
-
-    # Linearization around h_cur:
-    # r_x(dpsi) = r_x(0) - y_b * dpsi,  r_y(dpsi) = r_y(0) + x_b * dpsi
-    # Normal eq for incremental step u = h_new - h_cur:
-    #   (wx * y_b^2 + wy * x_b^2) * u = wx * y_b * r_x - wy * x_b * r_y
-    wx = wt * rho / (sx * sx)
-    wy = wt * rho / (sy * sy)
-    h_obs = wx * (yb * yb) + wy * (xb * xb)
-    b_obs = wx * yb * rx - wy * xb * ry
-
-    # Solve directly for total correction dpsi = h_new - h_gps = (h_cur - h_gps) + u
-    dpsi_cur = h_cur - h_gps
-    h_node = np.bincount(k_obs, weights=h_obs, minlength=n)
-    b_node = np.bincount(k_obs, weights=b_obs, minlength=n) + h_node * dpsi_cur
-
-    dt = np.diff(t_s)
-    is_gap = (dt >= 0.12) | (is_gap_after[:-1] != 0)
-    sigma_step = np.where(is_gap, 0.025, SIGMA_YAW_STEP_RAD)
-    w_step = 1.0 / (sigma_step * sigma_step)
-
-    dt_node = np.empty(n, dtype=np.float64)
-    dt_node[0] = min(dt[0], 0.10)
-    dt_node[-1] = min(dt[-1], 0.10)
-    dt_node[1:-1] = np.minimum(0.5 * (dt[:-1] + dt[1:]), 0.10)
-    w_prior = dt_node / (SIGMA_YAW_1S_RAD * SIGMA_YAW_1S_RAD)
-
-    diag = w_prior + h_node
-    diag[:-1] += w_step
-    diag[1:] += w_step
-    ab = np.zeros((2, n), dtype=np.float64)
-    ab[0, 1:] = -w_step
-    ab[1, :] = diag
-    dpsi_new = solveh_banded(ab, b_node, lower=False, overwrite_ab=True, overwrite_b=True)
-    dpsi_new = np.clip(dpsi_new, -MAX_YAW_CORR_RAD, MAX_YAW_CORR_RAD)
-    return h_gps + dpsi_new
-
-
 def _eval_reprojection(
     poses: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]],
     obs_by_run: Dict[str, Dict[str, np.ndarray]],
@@ -490,14 +266,13 @@ def _eval_reprojection(
         re = (e[k] + de) - landmarks[cidx, 0]
         rn = (n[k] + dn) - landmarks[cidx, 1]
         d = np.hypot(re, rn)
-        # Filter extreme gross misassociations (> 6m) when summarizing tracking precision
-        ok = d <= 6.0
-        if np.any(ok):
-            euc_all.append(d[ok])
-            sm = ok & (is_side != 0)
-            if np.any(sm):
-                _, ry = _world_to_body_delta(hk[sm], re[sm], rn[sm])
-                side_lat_all.append(np.abs(ry))
+        # Score the identical set before and after fitting. Outliers
+        # downweighted by the robust estimator remain in the audit.
+        euc_all.append(d)
+        sm = is_side!=0
+        if np.any(sm):
+            _, ry = _world_to_body_delta(hk[sm], re[sm], rn[sm])
+            side_lat_all.append(np.abs(ry))
 
     if not euc_all:
         return {"count": 0, "med_m": 0.0, "p90_m": 0.0, "rms_m": 0.0, "side_lat_med_m": 0.0, "side_count": 0}
@@ -540,9 +315,7 @@ def _eval_multi_run_cone_scatter(
                 continue
             ce = float(np.sum(pe[m] * w_sub) / w_sum)
             cn = float(np.sum(pn[m] * w_sub) / w_sum)
-            # Exclude gross misassociations > 5m from scatter metric
-            if math.hypot(ce - landmarks[cj, 0], cn - landmarks[cj, 1]) <= 5.0:
-                cone_run_pts[int(cj)].append(np.array([ce, cn], dtype=np.float64))
+            cone_run_pts[int(cj)].append(np.array([ce, cn], dtype=np.float64))
 
     multi_cones = 0
     for cj, pts in cone_run_pts.items():
@@ -563,93 +336,214 @@ def _eval_multi_run_cone_scatter(
     )
 
 
-def _solve_bundle_adjustment(
-    runs_kin: Dict[str, Dict[str, np.ndarray]],
-    obs_by_run: Dict[str, Dict[str, np.ndarray]],
-    n_cones: int,
-    active_cone_mask: np.ndarray,
-    n_iters: int = N_BA_ITERS,
-    refine_yaw: bool = True,
-) -> Tuple[Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]], np.ndarray, np.ndarray]:
-    """Run alternating Visual-Inertial Cone-SLAM Bundle Adjustment.
+def _with_beams(observations, active, beams):
+    """Fit one pair per stationary setup, outside cone scoring."""
+    if not beams:
+        return observations,active
+    from raceapp.vision.beams import static_pairs
 
-    Returns (poses_by_run, landmarks_refined, landmarks_init).
-    """
-    # Start strictly from Stage-1 GPS+IMU poses for 100% idempotency
-    poses: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {
-        rid: (d["gps_east_m"].copy(), d["gps_north_m"].copy(), d["gps_heading_rad"].copy())
-        for rid, d in runs_kin.items()
-    }
-
-    # Pose-invariant initial landmarks computed purely from Stage-1 poses + body observations
-    lm_init = _solve_landmarks(n_cones, poses, obs_by_run, landmarks_init=None, n_irls=3)
-    lm = lm_init.copy()
-
-    for it in range(n_iters):
-        # Step A: Anisotropic coupled 2D banded pose update per run
-        new_poses: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
-        for rid, d in runs_kin.items():
-            e_cur, n_cur, h_cur = poses[rid]
-            obs = obs_by_run.get(rid)
-            if obs is None or len(obs["cone_idx"]) == 0:
-                new_poses[rid] = (e_cur, n_cur, h_cur)
+    pairs = static_pairs(beams)
+    result = {}
+    for rid,obs in observations.items():
+        tail = []
+        for i,readings in enumerate(pairs.values()):
+            if rid not in readings:
                 continue
-            e_new, n_new = _solve_run_positions_banded(
-                t_s=d["t_s"],
-                speed_mps=d["speed_mps"],
-                is_gap_after=d["is_gap_after"],
-                e_gps=d["gps_east_m"],
-                n_gps=d["gps_north_m"],
-                e_cur=e_cur,
-                n_cur=n_cur,
-                h_cur=h_cur,
-                obs=obs,
-                landmarks=lm,
-                active_cone_mask=active_cone_mask,
-                n_irls=2,
-            )
-            # Step B: Gentle smooth yaw update (skip on very last iteration so final positions
-            # stay 100% kinematically integrated with final headings!)
-            if refine_yaw and it < n_iters - 1:
-                h_new = _solve_run_yaw_banded(
-                    t_s=d["t_s"],
-                    is_gap_after=d["is_gap_after"],
-                    h_gps=d["gps_heading_rad"],
-                    e_cur=e_new,
-                    n_cur=n_new,
-                    h_cur=h_cur,
-                    obs=obs,
-                    landmarks=lm,
-                    active_cone_mask=active_cone_mask,
-                )
-            else:
-                h_new = h_cur
-            new_poses[rid] = (e_new, n_new, h_new)
-        poses = new_poses
+            reading = readings[rid]
+            for j,(x,y) in enumerate(reading["heads_m"]):
+                # Angular motion through abeam constrains along-track position
+                # better than range. Both heads share one physical gate.
+                tail.append(dict(cone_idx=len(active)+2*i+j,k_idx=reading["sample_idx"],
+                          x_b=x,y_b=y,ray=0.,sigma_x=.09,sigma_y=.20,weight=2.,is_side=0,is_rear=False))
+        result[rid] = {key:np.concatenate((arr,np.array([row[key] for row in tail],dtype=arr.dtype)))
+                       for key,arr in obs.items()}
+    return result,np.r_[active,np.ones(2*len(pairs),dtype=bool)]
 
-        # Step C: Update all static cone landmarks via anisotropic Cauchy IRLS
-        lm = _solve_landmarks(n_cones, poses, obs_by_run, landmarks_init=lm_init, n_irls=3)
 
-        # Step D: Fix translation gauge freedom (zero-center mean shift vs Stage-1 GPS+IMU)
-        shifts_e = [float(np.mean(poses[rid][0] - runs_kin[rid]["gps_east_m"])) for rid in runs_kin]
-        shifts_n = [float(np.mean(poses[rid][1] - runs_kin[rid]["gps_north_m"])) for rid in runs_kin]
-        mean_de = float(np.mean(shifts_e)) if shifts_e else 0.0
-        mean_dn = float(np.mean(shifts_n)) if shifts_n else 0.0
-        if abs(mean_de) > 1e-9 or abs(mean_dn) > 1e-9:
-            for rid in poses:
-                e_p, n_p, h_p = poses[rid]
-                poses[rid] = (e_p - mean_de, n_p - mean_dn, h_p)
-            lm[:, 0] -= mean_de
-            lm[:, 1] -= mean_dn
+def register_for_association(trajectories, runs, cone_ids, beams):
+    """Provisional positions for identity tests only.
 
-    return poses, lm, lm_init
+    All position priors and landmarks are rebuilt for validation and the
+    final fit. The shared track labels still make validation conditional.
+    """
+    index = {cid:i for i,cid in enumerate(cone_ids)}
+    kin, observations = {}, {}
+    for rid,z in trajectories.items():
+        kin[rid] = dict(z,gps_east_m=z["east_m"],gps_north_m=z["north_m"],
+                         gps_heading_rad=z["heading_rad"])
+        observations[rid] = _pack_run_observations(runs[rid],z["t_s"],index)
+    n = len(index)
+    poses, landmarks, _ = _solve_bundle_adjustment(
+        kin, observations, n, np.ones(n, bool), n_iters=5, beams=beams)
+    registered = {rid:dict(trajectories[rid],east_m=e,north_m=n,heading_rad=h)
+                  for rid,(e,n,h) in poses.items()}
+    return registered, landmarks[:len(index)]
+
+
+def _joint_contacts(frames, rear, xb, yb, sx):
+    """Separate common camera error from offsets measured within a rear frame.
+
+    Each exposure supplies one absolute position's worth of information.
+    A group's centred residuals can be written as all pair differences
+    divided by sqrt(group size). All terms use the actual measured vectors,
+    so the fit has no preferred spacing, direction or line shape. Build
+    these *after* the validation split to keep held-out contacts out.
+    """
+    from itertools import combinations
+
+    groups = defaultdict(list)
+    for k in np.flatnonzero(rear):
+        groups[frames[k]].append(k)
+    count = np.ones(len(frames))
+    pairs = []
+    for group in groups.values():
+        count[group] = len(group)
+        pairs.extend(combinations(group, 2))
+    left, right = np.asarray(pairs, dtype=int).reshape(-1, 2).T
+    dx, dy = xb[right] - xb[left], yb[right] - yb[left]
+    # Range scatter from picking a base (~2 px) is about a fifth of
+    # absolute projection error. Allow additional scale error as the
+    # contacts separate on the pavement.
+    variance = .2**2 * (sx[left]**2 + sx[right]**2) + .03**2 * (dx**2 + dy**2)
+    return count, left, right, dx, dy, np.sqrt(variance)
+
+
+def _solve_bundle_adjustment(runs_kin, obs_by_run, n_cones, active_cone_mask,
+                             n_iters=N_BA_ITERS, beams=None):
+    """Jointly fit positions, yaw and landmarks in the original frame clock.
+
+    Position and yaw are strongly coupled over a slalom. Solving for them
+    separately can anchor an entire turn on the wrong side of a landmark.
+    Solve one sparse linearization of all factors per Gauss-Newton iteration.
+    """
+    from scipy.sparse import coo_matrix, diags
+    from scipy.sparse.linalg import spsolve
+
+    gps = {rid:(d["gps_east_m"],d["gps_north_m"],d["gps_heading_rad"]) for rid,d in runs_kin.items()}
+    readings,active = _with_beams(obs_by_run,active_cone_mask,beams)
+    lm_init = _solve_landmarks(len(active),gps,readings,landmarks_init=None,n_irls=3)
+    lm = lm_init.copy()
+    starts = {}
+    left,weights = [],[]
+    count = 0
+    for rid,d in runs_kin.items():
+        t = d["t_s"]
+        starts[rid] = slice(count,count+len(t))
+        left.append(np.arange(count,count+len(t)-1))
+        dt = np.diff(t)
+        node = np.minimum(.10,np.r_[dt[:1],(dt[:-1]+dt[1:])*.5,dt[-1:]])
+        weights.append(node if len(t)>1 else np.array([1.]))
+        count += len(t)
+
+    def series(key):
+        return np.concatenate([d[key] for d in runs_kin.values()])
+    def field(key):
+        return np.concatenate([readings[rid][key] for rid in runs_kin])
+
+    prior = np.stack([series(k) for k in ("gps_east_m","gps_north_m","gps_heading_rad")],axis=1)
+    pose = prior.copy()
+    velocity = series("speed_mps")
+    beta = series("sideslip_rad")
+    k = np.concatenate(left)
+    times = series("t_s")
+    dt = times[k+1]-times[k]
+    gap = (dt >= GAP_STEP_S) | (series("is_gap_after")[k] != 0)
+    steps = motion_steps(k, dt, gap, velocity, beta, series("lon_g"), series("lat_g"), SIGMA_KIN_CONT_M)
+    yaw_sigma = SIGMA_YAW_STEP_RAD*np.sqrt(np.maximum(1.,dt*36.))
+    i = np.concatenate([readings[rid]["k_idx"]+starts[rid].start for rid in runs_kin])
+    idx = field("cone_idx")
+    keep = active[idx]
+    j,i = idx[keep],i[keep]
+    xb,yb,ray,sx,sy,weight = (field(key)[keep] for key in
+                                 ("x_b","y_b","ray","sigma_x","sigma_y","weight"))
+    c,s = np.cos(ray),np.sin(ray)
+    radial,lateral = c*xb+s*yb,c*yb-s*xb
+    rear = field("is_rear")[keep]
+    multiplicity, first, second, pair_x, pair_y, pair_sigma = _joint_contacts(i, rear, xb, yb, sx)
+    frame, left, right = i[first], j[first], j[second]
+    rows = []
+    cols = []
+    lengths = []
+    def block(*columns):
+        n = len(columns[0])
+        start = sum(lengths)
+        lengths.append(n)
+        rows.append(np.tile(np.arange(start,start+n),len(columns)))
+        cols.append(np.concatenate(columns))
+    origin = count*3
+    for axis in range(2):
+        block(3*k+axis,3*k+3+axis,3*k+2,3*k+5)
+    block(3*k+2,3*k+5)
+    for _ in range(2):
+        block(3*i,3*i+1,3*i+2,origin+2*j,origin+2*j+1)
+    for _ in range(2):
+        block(3*frame+2, origin+2*left, origin+2*left+1, origin+2*right, origin+2*right+1)
+    pattern = np.concatenate(rows),np.concatenate(cols)
+    n_vars = origin+lm.size
+    shape = (sum(lengths),n_vars)
+    reg = np.concatenate(weights)[:,None]/np.square([SIGMA_GPS_1S_M,SIGMA_GPS_1S_M,SIGMA_YAW_1S_RAD])
+    damping = diags(np.r_[reg.ravel(),np.full(lm.size,1.e-6)])
+    for iteration in range(n_iters):
+        east, north = steps.world(pose[:, 2])
+        data, residual = [], []
+        for axis, delta, derivative in ((0, east, north), (1, north, -east)):
+            inv = 1.0 / steps.sigma
+            residual.append((pose[k+1, axis] - pose[k, axis] - delta.sum(axis=1)) * inv)
+            data.extend((-inv, inv, -derivative[:, 0] * inv, -derivative[:, 1] * inv))
+        dh = pose[:,2]-prior[:,2]
+        residual.append((dh[k+1]-dh[k])/yaw_sigma)
+        data.extend((-1./yaw_sigma,1./yaw_sigma))
+
+        # Rotate each ray's error into its own range/bearing axes. Including
+        # the directional derivative of both axes is essential in close turns.
+        a = pose[i,2]+ray
+        sa,ca = np.sin(a),np.cos(a)
+        de,dn = (lm[j]-pose[i,:2]).T
+        x,y = sa*de+ca*dn,ca*de-sa*dn
+        rx,ry = x-radial,y-lateral
+        # Graduated robust weighting admits registration error initially,
+        # then rejects mismatches at the calibrated measurement precision.
+        floor = max(0.,1.-iteration/3.)**2
+        maha = (rx**2/(sx**2+floor)+ry**2/(sy**2+floor))/CAUCHY_SCALE_SIGMA**2
+        rho = 1./(1.+maha)
+        rho[np.hypot(rx,ry)>MAX_INLIER_DIST_M+4*floor] = 0.
+        # Surveyed image identities (tripod heads and reviewed rear bases)
+        # can start far from their site under a drifting GPS prior. Huber
+        # influence permits recovery after the first coarse iterations.
+        annotated = (j >= n_cones) | rear
+        rho[annotated] = 1. / np.sqrt(1. + maha[annotated])
+        w = np.sqrt(weight*rho / multiplicity)
+        for r,dx,dy,dr,inv in ((rx,sa,ca,y,w/sx),(ry,ca,-sa,-x,w/sy)):
+            residual.append(r*inv)
+            data.extend((-inv*dx,-inv*dy,inv*dr,inv*dx,inv*dy))
+        # Neighbouring bases share the same camera pose. Their measured
+        # separation constrains yaw and the two landmarks, never translation.
+        dd_e, dd_n = (lm[right] - lm[left]).T
+        fs, fc = np.sin(pose[frame, 2]), np.cos(pose[frame, 2])
+        fx, fy = fs*dd_e + fc*dd_n, fc*dd_e - fs*dd_n
+        ex, ey = fx - pair_x, fy - pair_y
+        distance2 = ex**2 + ey**2
+        strength = (1. + distance2 / ((pair_sigma**2 + floor) * CAUCHY_SCALE_SIGMA**2))**(-.25)
+        inv = strength * np.sqrt(2. / multiplicity[first]) / pair_sigma
+        for error, de, dn, turn in ((ex, fs, fc, fy), (ey, fc, -fs, -fx)):
+            residual.append(error * inv)
+            data.extend((turn*inv, -de*inv, -dn*inv, de*inv, dn*inv))
+        J = coo_matrix((np.concatenate(data),pattern),shape=shape).tocsr()
+        rhs = -J.T@np.concatenate(residual)
+        rhs[:origin] -= (reg*(pose-prior)).ravel()
+        step = spsolve(J.T@J+damping,rhs,permc_spec="MMD_AT_PLUS_A")
+        if not np.isfinite(step).all():
+            raise ValueError("Nonfinite pose update in cone bundle adjustment")
+        pose += step[:origin].reshape(-1,3)
+        lm += step[origin:].reshape(-1,2)
+    return {rid:tuple(pose[sl].T) for rid,sl in starts.items()},lm,lm_init
 
 
 def _split_train_heldout_observations(
     obs_by_run: Dict[str, Dict[str, np.ndarray]],
     cone_ids: List[str],
 ) -> Tuple[Dict[str, Dict[str, np.ndarray]], Dict[str, Dict[str, np.ndarray]]]:
-    """Deterministic 80/20 split by (run_id, cone_id) track for unbiased cross-validation."""
+    """Deterministic 80/20 split by (run_id, cone_id) track for conditional validation."""
     # Find which runs see each cone
     runs_per_cone: Dict[int, List[str]] = defaultdict(list)
     for rid, obs in sorted(obs_by_run.items()):
@@ -713,7 +607,7 @@ def _gate_crossing_with_endpoint_extrap(
         lat0 = float(delta0[0] * g_h[1] - delta0[1] * g_h[0])
         cos0 = math.sin(float(heading_rad[0])) * g_h[0] + math.cos(float(heading_rad[0])) * g_h[1]
         if 0.0 <= fwd0 <= max_extrap_m and abs(lat0) <= 14.0 and cos0 >= min_cos:
-            v0 = max(1.0, float(speed_mps[0]))
+            v0 = max(1.0, float(speed_mps[0])*cos0)
             return float(t_s[0] - fwd0 / v0)
     else:
         delta1 = xy[-1] - g_xy
@@ -721,7 +615,7 @@ def _gate_crossing_with_endpoint_extrap(
         lat1 = float(delta1[0] * g_h[1] - delta1[1] * g_h[0])
         cos1 = math.sin(float(heading_rad[-1])) * g_h[0] + math.cos(float(heading_rad[-1])) * g_h[1]
         if -max_extrap_m <= fwd1 <= 0.0 and abs(lat1) <= 14.0 and cos1 >= min_cos:
-            v1 = max(1.0, float(speed_mps[-1]))
+            v1 = max(1.0, float(speed_mps[-1])*cos1)
             return float(t_s[-1] + (-fwd1) / v1)
     return None
 
@@ -800,6 +694,8 @@ def run_cone_slam_stage(
 
     _emit(progress_cb, 0.05, "Loading trajectories and body-frame cone observations")
     obs_doc = json.loads(obs_path.read_text(encoding="utf-8"))
+    from raceapp.vision.motion import match_evidence
+    from raceapp.vision.beams import beam_readings, observed_pass, plane, reference_gate, static_pairs
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     course_ref = json.loads(cref_path.read_text(encoding="utf-8"))
 
@@ -810,20 +706,8 @@ def run_cone_slam_stage(
     if not active_runs or not obs_runs_raw:
         return {"status": "skipped", "reason": "no_cone_observations"}
 
-    # Collect all unique cone IDs observed across active runs
-    cone_run_sets: Dict[str, set[str]] = defaultdict(set)
-    for r in active_runs:
-        rid = r["run_id"]
-        for o in obs_runs_raw.get(rid, []):
-            cid = str(o.get("cone_id", ""))
-            if cid:
-                cone_run_sets[cid].add(rid)
-
-    cone_ids = sorted(cone_run_sets.keys())
-    if not cone_ids:
-        return {"status": "skipped", "reason": "no_cone_ids"}
-    cone_to_idx = {cid: i for i, cid in enumerate(cone_ids)}
-    n_cones = len(cone_ids)
+    verify_trajectories(out_dir, manifest)
+    verify_observations(out_dir, manifest, obs_doc)
 
     # Load trajectories, preserving Stage-1 GPS+IMU prior for strict idempotency
     npz_full: Dict[str, Dict[str, np.ndarray]] = {}
@@ -833,23 +717,38 @@ def run_cone_slam_stage(
     for r in active_runs:
         rid = r["run_id"]
         npz_p = traj_dir / f"{rid}.npz"
-        if not npz_p.is_file():
-            continue
-        with np.load(npz_p) as z:
+        with np.load(npz_p, allow_pickle=False) as z:
             d = {k: z[k].copy() for k in z.files}
         if "gps_east_m" not in d:
             d["gps_east_m"] = d["east_m"].copy()
             d["gps_north_m"] = d["north_m"].copy()
             d["gps_heading_rad"] = d["heading_rad"].copy()
+        match_evidence(obs_doc,r,d)
         npz_full[rid] = d
         runs_kin[rid] = {
             "t_s": d["t_s"],
             "speed_mps": d["speed_mps"],
+            "lat_g": d["lat_g"],
+            "lon_g": d["lon_g"],
             "is_gap_after": d["is_gap_after"],
             "gps_east_m": d["gps_east_m"],
             "gps_north_m": d["gps_north_m"],
-            "gps_heading_rad": d["gps_heading_rad"],
+            "gps_heading_rad": d["gps_heading_rad"]+d.get("yaw_correction_rad",0.),
+            "sideslip_rad": d.get("sideslip_rad",np.zeros_like(d["t_s"])),
         }
+
+    # Count only measurements whose physical frame survived the gate edit.
+    cone_run_sets: Dict[str,set[str]] = defaultdict(set)
+    for rid in runs_kin:
+        for ob in obs_runs_raw.get(rid, []):
+            if ob.get("cone_id"):
+                cone_run_sets[str(ob["cone_id"])].add(rid)
+    cone_ids = sorted(cone_run_sets)
+    if not cone_ids:
+        return {"status": "skipped", "reason": "no_cone_ids"}
+    cone_to_idx = {cid:i for i,cid in enumerate(cone_ids)}
+    n_cones = len(cone_ids)
+    for rid,d in runs_kin.items():
         obs_by_run[rid] = _pack_run_observations(obs_runs_raw.get(rid, []), d["t_s"], cone_to_idx)
 
     total_obs = sum(len(v["cone_idx"]) for v in obs_by_run.values())
@@ -861,11 +760,12 @@ def run_cone_slam_stage(
     min_support = 2 if len(runs_kin) >= 2 else 1
     active_cone_mask = np.array([len(cone_run_sets[cid]) >= min_support for cid in cone_ids], dtype=bool)
     if not np.any(active_cone_mask):
-        active_cone_mask[:] = True
+        return {"status": "skipped", "reason": "no_shared_landmarks"}
 
     _emit(progress_cb, 0.20, f"Running 20% held-out Cone-SLAM cross-validation ({len(runs_kin)} runs, {n_cones} cones)")
 
-    # 1. Unbiased 20% held-out validation pass (zero leakage!)
+    beams = beam_readings(ev_dir,course_ref,active_runs,npz_full)
+    # Hold out whole run/landmark tracks from the pose fit. Association is shared.
     gps_poses = {rid: (d["gps_east_m"], d["gps_north_m"], d["gps_heading_rad"]) for rid, d in runs_kin.items()}
     train_obs, val_obs = _split_train_heldout_observations(obs_by_run, cone_ids)
     val_count_raw = sum(len(v["cone_idx"]) for v in val_obs.values())
@@ -875,7 +775,7 @@ def run_cone_slam_stage(
         val_before = _eval_reprojection(gps_poses, val_obs, lm_gps_train, cone_mask=active_cone_mask)
         # Solve BA strictly on TRAIN observations only
         ba_train_poses, lm_ba_train, _ = _solve_bundle_adjustment(
-            runs_kin, train_obs, n_cones, active_cone_mask, n_iters=N_BA_ITERS, refine_yaw=True
+            runs_kin, train_obs, n_cones, active_cone_mask, n_iters=N_BA_ITERS, beams=beams
         )
         val_after = _eval_reprojection(ba_train_poses, val_obs, lm_ba_train, cone_mask=active_cone_mask)
     else:
@@ -886,7 +786,7 @@ def run_cone_slam_stage(
 
     # 2. Full production Visual-Inertial Cone-SLAM BA on 100% of observations
     poses_opt, lm_opt, lm_gps_init = _solve_bundle_adjustment(
-        runs_kin, obs_by_run, n_cones, active_cone_mask, n_iters=N_BA_ITERS, refine_yaw=True
+        runs_kin, obs_by_run, n_cones, active_cone_mask, n_iters=N_BA_ITERS, beams=beams
     )
 
     # Full-dataset before vs after diagnostics
@@ -907,7 +807,7 @@ def run_cone_slam_stage(
         e_new, n_new, h_new = poses_opt[rid]
         shift_vec = np.hypot(e_new - d["gps_east_m"], n_new - d["gps_north_m"])
         all_shifts.append(shift_vec)
-        step_err = _max_kinematic_step_err(d["t_s"], e_new, n_new, h_new, d["speed_mps"], d["is_gap_after"])
+        step_err = _max_kinematic_step_err(d["t_s"], e_new, n_new, h_new+d["sideslip_rad"], d["speed_mps"], d["is_gap_after"])
         max_step_err_overall = max(max_step_err_overall, step_err)
         yaw_deg_max = float(np.max(np.abs(np.rad2deg(h_new - d["gps_heading_rad"]))))
         per_run_qa[rid] = {
@@ -930,17 +830,8 @@ def run_cone_slam_stage(
     if "gps_finish_gate" not in course_ref and course_ref.get("finish_gate"):
         course_ref["gps_finish_gate"] = dict(course_ref["finish_gate"])
 
-    base_sg = course_ref.get("gps_start_gate") or course_ref.get("start_gate")
-    base_fg = course_ref.get("gps_finish_gate") or course_ref.get("finish_gate")
-
-    # Check if user explicitly locked manual gates in configs/course_gates.json
-    manual_gates_cfg = {}
-    gates_file = ev_dir / "configs" / "course_gates.json"
-    if gates_file.is_file():
-        try:
-            manual_gates_cfg = json.loads(gates_file.read_text(encoding="utf-8-sig")) or {}
-        except Exception:
-            manual_gates_cfg = {}
+    base_sg = reference_gate(course_ref, "start_gate")
+    base_fg = reference_gate(course_ref, "finish_gate")
 
     # Shift Stage-1 reference gates into the Cone-SLAM frame via the reference run's endpoint shifts
     ref_rid = str(course_ref.get("reference_run_id") or "")
@@ -953,34 +844,46 @@ def run_cone_slam_stage(
     sg_src = str(base_sg.get("source", "auto")) if base_sg else "auto"
     fg_src = str(base_fg.get("source", "auto")) if base_fg else "auto"
 
-    if manual_gates_cfg.get("start_gate") and sg_src == "manual":
-        start_gate = (float(base_sg["east_m"]), float(base_sg["north_m"]), float(base_sg["heading_rad"]))
-    else:
-        # Anchor start gate to Cone-SLAM reference start shifted from Stage-1 start
-        de_s = float(e_ref[0] - d_ref["gps_east_m"][0])
-        dn_s = float(n_ref[0] - d_ref["gps_north_m"][0])
-        dh_s = float(h_ref[0] - d_ref["gps_heading_rad"][0])
-        start_gate = (
-            float(base_sg["east_m"]) + de_s,
-            float(base_sg["north_m"]) + dn_s,
-            float(base_sg["heading_rad"]) + dh_s,
-        )
+    def shift_plane(gate, prefer):
+        g = (float(gate["east_m"]), float(gate["north_m"]),float(gate["heading_rad"]))
+        if gate.get("source")=="manual":
+            return g
+        xy = np.column_stack((d_ref["gps_east_m"],d_ref["gps_north_m"]))
+        at = _gate_crossing_with_endpoint_extrap(d_ref["t_s"],xy,d_ref["gps_heading_rad"],
+                                                 d_ref["speed_mps"],*g,prefer=prefer)
+        if at is None:
+            return g
+        # Read the local pose shift at the crossing, not at a pre/post-roll frame.
+        return tuple(val+float(np.interp(at,d_ref["t_s"],corrected-d_ref["gps_"+name]))
+                     for val,corrected,name in zip(g,(e_ref,n_ref,h_ref),("east_m","north_m","heading_rad")))
 
-    if manual_gates_cfg.get("finish_gate") and fg_src == "manual":
-        finish_gate = (float(base_fg["east_m"]), float(base_fg["north_m"]), float(base_fg["heading_rad"]))
-        finish_gate_snapped = False
-        finish_gate_cones: Optional[List[str]] = None
-    else:
-        de_f = float(e_ref[-1] - d_ref["gps_east_m"][-1])
-        dn_f = float(n_ref[-1] - d_ref["gps_north_m"][-1])
-        dh_f = float(h_ref[-1] - d_ref["gps_heading_rad"][-1])
-        finish_gate = (
-            float(base_fg["east_m"]) + de_f,
-            float(base_fg["north_m"]) + dn_f,
-            float(base_fg["heading_rad"]) + dh_f,
-        )
-        finish_gate_snapped = False
-        finish_gate_cones = None
+    start_gate = shift_plane(base_sg, "start")
+    finish_gate = shift_plane(base_fg, "finish")
+    finish_gate_cones: Optional[List[str]] = None
+    finish_gate_snapped = False
+    # Display the reference pass's setup. Every measured pass keeps its
+    # own tripod crossing and its matching world-plane consistency check.
+    planes = {}
+    pairs = static_pairs(beams)
+    spans = {}
+    for i, (key, setup) in enumerate(pairs):
+        heads = lm_opt[n_cones+2*i:n_cones+2*i+2]
+        planes.setdefault(key, {})[setup] = plane(heads)
+        spans[key, setup] = float(np.linalg.norm(heads[1] - heads[0]))
+    reference_setups = {}
+    for key, choices in planes.items():
+        if len(choices) > 1 and ref_rid not in beams[key]:
+            raise ValueError(f"{key}: reference pass {ref_rid} has no identified tripod setup")
+        setup = beams[key][ref_rid].get("setup") if ref_rid in beams[key] else next(iter(choices))
+        reference_setups[key] = setup
+        gate = choices[setup]
+        sources = {row["source"] for row in beams[key].values()}
+        source = next(iter(sources)) if len(sources) == 1 else "camera_tripods"
+        if key == "start_gate":
+            start_gate, sg_src = gate, source
+        else:
+            finish_gate, fg_src = gate, source
+    if fg_src != "manual" and "finish_gate" not in beams:
 
         # Optional visual finish-gate snapping: only when auto-detected, high-confidence,
         # geometrically consistent, and crossed INSIDE every complete run's recorded trajectory.
@@ -1065,6 +968,8 @@ def run_cone_slam_stage(
     t_ref_f = _gate_crossing_with_endpoint_extrap(
         d_ref["t_s"], np.column_stack([e_ref, n_ref]), h_ref, d_ref["speed_mps"], *finish_gate, prefer="finish"
     )
+    t_ref_s = beams.get("start_gate",{}).get(ref_rid,{}).get("t_s",t_ref_s)
+    t_ref_f = beams.get("finish_gate",{}).get(ref_rid,{}).get("t_s",t_ref_f)
     if t_ref_s is None:
         t_ref_s = float(d_ref["t_s"][0])
     if t_ref_f is None or t_ref_f <= t_ref_s + 5.0:
@@ -1086,6 +991,15 @@ def run_cone_slam_stage(
         station_step_m=float(course_ref.get("station_step_m", 1.0)),
     )
 
+    # A standing launch can run out of frames before the provisional GPS
+    # finish even when both physical timing heads have passed the car.
+    for r in active_runs:
+        rid = r["run_id"]
+        if r["activity_type"] == "partial" and rid in poses_opt and observed_pass(
+            beams, rid, npz_full[rid], new_cref["course_length_m"]
+        ):
+            r.update(status="complete", activity_type="race", label=f"Run {r['run_number']}")
+
     complete_aligned = [
         (np.column_stack([poses_opt[r["run_id"]][0], poses_opt[r["run_id"]][1]]), poses_opt[r["run_id"]][2])
         for r in active_runs
@@ -1099,12 +1013,24 @@ def run_cone_slam_stage(
         new_cref["gps_start_gate"] = dict(base_sg)
     if base_fg:
         new_cref["gps_finish_gate"] = dict(base_fg)
-    if not (manual_gates_cfg.get("finish_gate") and fg_src == "manual"):
+    if fg_src != "manual" and "finish_gate" not in beams:
         new_cref["gps_visual_finish_pair"] = vis_pair
 
     # Final Start/Finish gate coordinates: preserve exact visual finish cone gate when snapped,
     # otherwise use centered Cone-SLAM centerline gate (unless manual).
-    if not (manual_gates_cfg.get("start_gate") and sg_src == "manual"):
+    for key,gate in (("start_gate",start_gate),("finish_gate",finish_gate)):
+        if key in beams:
+            new_cref[key].update(east_m=gate[0],north_m=gate[1],heading_rad=gate[2],
+                                 source=sg_src if key == "start_gate" else fg_src, observed_runs=len(beams[key]),
+                                 width_m=spans[key, reference_setups[key]])
+            if reference_setups[key] is not None:
+                new_cref[key]["reference_setup"] = reference_setups[key]
+                new_cref[key]["setups"] = {
+                    name: dict(east_m=x, north_m=y, heading_rad=h, width_m=spans[key, name],
+                               run_ids=list(pairs[key, name]))
+                    for name, (x, y, h) in planes[key].items()
+                }
+    if sg_src != "manual" and "start_gate" not in beams:
         sg_f = new_cref["start_gate"]
         start_gate = (float(sg_f["east_m"]), float(sg_f["north_m"]), float(sg_f["heading_rad"]))
     if finish_gate_snapped:
@@ -1116,9 +1042,13 @@ def run_cone_slam_stage(
             "source": "cone_slam_visual",
             "cones": finish_gate_cones,
         }
-    elif not (manual_gates_cfg.get("finish_gate") and fg_src == "manual"):
+    elif fg_src != "manual" and "finish_gate" not in beams:
         fg_f = new_cref["finish_gate"]
         finish_gate = (float(fg_f["east_m"]), float(fg_f["north_m"]), float(fg_f["heading_rad"]))
+
+    for key, base in (("start_gate",base_sg),("finish_gate",base_fg)):
+        if base.get("source")=="manual":
+            new_cref[key] = dict(base,s_m=new_cref[key]["s_m"])
 
     course_len = float(new_cref["course_length_m"])
 
@@ -1135,15 +1065,36 @@ def run_cone_slam_stage(
         ct_meds_after.append(ct_med)
 
         if r.get("status") == "complete":
-            ts_c = _gate_crossing_with_endpoint_extrap(
-                d_full["t_s"], xy_new, h_new, d_full["speed_mps"], *start_gate, prefer="start"
-            )
-            tf_c = _gate_crossing_with_endpoint_extrap(
-                d_full["t_s"], xy_new, h_new, d_full["speed_mps"], *finish_gate, prefer="finish"
-            )
+            t = d_full["t_s"]
+            half = DEFAULT_VEHICLE_LENGTH_M*.5
+            bumper = xy_new+half*np.column_stack((np.sin(h_new),np.cos(h_new)))
+            def crossing(key,gate,prefer):
+                reading = beams.get(key,{}).get(rid)
+                if reading:
+                    gate = planes[key][reading.get("setup")]
+                elif len(planes.get(key, {})) > 1:
+                    return None,None,"unavailable"
+                tc = _gate_crossing_with_endpoint_extrap(t,xy_new,h_new,d_full["speed_mps"],*gate,prefer=prefer)
+                if reading:
+                    per_run_qa[rid][key] = dict(reading,world_time_s=tc)
+                    return reading["t_s"], reading["nose_t_s"], reading["source"]
+                if tc is None:
+                    return None,None,"unavailable"
+                tn = _gate_crossing_with_endpoint_extrap(t,bumper,h_new,d_full["speed_mps"],*gate,prefer=prefer)
+                if tn is None:
+                    tn = nose_time_advance(t,d_full["speed_mps"],tc,half)
+                j = np.searchsorted(t,tc)
+                kind = "plane"
+                if j==0 or j==len(t):
+                    kind = "endpoint_estimate"
+                elif d_full["is_gap_after"][j-1]:
+                    kind = "gap_interpolation"
+                return tc,tn,kind
+            ts_c,t_ns,s_kind = crossing("start_gate",start_gate,"start")
+            tf_c,t_nf,f_kind = crossing("finish_gate",finish_gate,"finish")
             if ts_c is not None and tf_c is not None and tf_c > ts_c + 5.0:
-                t_ns = nose_time_advance(d_full["t_s"], d_full["speed_mps"], ts_c, DEFAULT_VEHICLE_LENGTH_M / 2.0)
-                t_nf = nose_time_advance(d_full["t_s"], d_full["speed_mps"], tf_c, DEFAULT_VEHICLE_LENGTH_M / 2.0)
+                r["timing"] = {"start_run_t":float(ts_c),"end_run_t":float(tf_c),
+                               "start_source":s_kind,"finish_source":f_kind}
                 r["elapsed_s"] = round(float(tf_c - ts_c), 4)
                 r["nose_corrected_s"] = round(float(t_nf - t_ns), 4)
             r["covered_s_range"] = [0.0, round(course_len, 3)]
@@ -1161,7 +1112,9 @@ def run_cone_slam_stage(
         d_out = dict(d_full)
         d_out["east_m"] = e_new
         d_out["north_m"] = n_new
-        d_out["heading_rad"] = h_new
+        # The trajectory file stores the velocity bearing. Subtract beta once
+        # to recover the body axis for the physical footprint and camera rays.
+        d_out["heading_rad"] = h_new+runs_kin[rid]["sideslip_rad"]
         npz_path = traj_dir / f"{rid}.npz"
         tmp_npz = traj_dir / f"{rid}.tmp.npz"
         np.savez_compressed(tmp_npz, **d_out)
@@ -1190,6 +1143,9 @@ def run_cone_slam_stage(
         "heldout_reproj_p90_before_m": val_before["p90_m"],
         "heldout_reproj_p90_after_m": val_after["p90_m"],
         "heldout_obs_count": val_before["count"],
+        "heldout_side_count": val_after["side_count"],
+        "heldout_side_lat_before_m": val_before["side_lat_med_m"],
+        "heldout_side_lat_after_m": val_after["side_lat_med_m"],
         "reproj_med_before_m": reproj_before["med_m"],
         "reproj_med_after_m": reproj_after["med_m"],
         "side_cam_lat_before_m": reproj_before["side_lat_med_m"],
@@ -1204,6 +1160,7 @@ def run_cone_slam_stage(
         "pose_shift_max_m": round(pose_shift_max, 4),
         "max_kinematic_step_err_m": round(max_step_err_overall, 4),
         "cross_track_med_m": round(float(np.median(ct_meds_after)), 4) if ct_meds_after else 0.0,
+        "beam_observations": {key:len(rows) for key,rows in beams.items()},
         "finish_gate_snapped": finish_gate_snapped,
         "finish_gate_cones": finish_gate_cones,
         "elapsed_s": elapsed_wall,
@@ -1211,6 +1168,8 @@ def run_cone_slam_stage(
 
     manifest["cone_slam_qa"] = cone_slam_qa
     atomic_write_json(cref_path, new_cref)
+    manifest["trajectory_files"] = trajectory_files(out_dir, manifest)
+    manifest.pop("vision_files", None)
     atomic_write_json(manifest_path, manifest)
 
     report = {
@@ -1229,9 +1188,8 @@ def run_cone_slam_stage(
         from raceapp.vision import recompute_cone_outputs_from_poses  # type: ignore
 
         recompute_cone_outputs_from_poses(ev_dir, refined_cones=refined_cones)
+        manifest["vision_files"] = vision_files(out_dir, manifest)
         vision_refresh_status = "ok"
-    except (ImportError, AttributeError):
-        vision_refresh_status = "unavailable"
     except Exception as exc:
         vision_refresh_status = f"error: {exc}"
 

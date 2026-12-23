@@ -7,46 +7,50 @@ import {
   apiFetch,
   bus,
   clamp,
+  currentJob,
+  esc,
+  fmtDist,
   fmtMph,
   fmtNum,
   fmtRoom,
   fmtSigned,
-  loadEvents,
+  followProcessing,
+  hasLocalClip,
+  inDoubt,
   localizeText,
-  OPTIMAL_ID,
+  noRunReason,
+  refreshEvents,
+  reloadEvent,
   runAdjustedTime,
   runIdOf,
-  runTimeOf,
+  timingSource,
   selectEvent,
   setRuns,
   setView,
   showToast,
   speedUnit,
+  startProcessing,
   state,
-  triggerProcessing,
 } from "./store.js";
+import { playSighting } from "./video_deck.js";
 
-function esc(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-function appendJobLog(line) {
-  const el = document.getElementById("paddockJobLog");
-  if (!el) return;
-  el.hidden = false;
-  const div = document.createElement("div");
-  div.textContent = line;
-  el.appendChild(div);
-  el.scrollTop = el.scrollHeight;
-}
-
-function isAutoProcessEnabled() {
-  const el = document.getElementById("chkAutoProcess") || document.getElementById("chkEmptyAutoProcess");
-  return el ? Boolean(el.checked) : true;
+/** The log of the event's processing job. While a job runs or waits, the buttons cannot start another one. */
+function renderJob() {
+  const job = currentJob();
+  for (const id of ["btnProcessFull", "btnProcessFast", "btnProcessAnalytics", "btnEmptyProcess"]) {
+    document.getElementById(id).disabled = Boolean(job?.running);
+  }
+  const log = document.getElementById("paddockJobLog");
+  log.hidden = !job;
+  if (!job) return;
+  const lines = job.events.map((e) => `[${e.stage.toUpperCase()} ${Math.round(e.progress)}%] ${e.message}`);
+  if (job.error) lines.push(job.error);
+  log.replaceChildren(...lines.map((line) => {
+    const div = document.createElement("div");
+    div.textContent = line;
+    return div;
+  }));
+  log.scrollTop = log.scrollHeight;
 }
 
 function formatStageTimingsLine(timings) {
@@ -69,65 +73,50 @@ function formatStageTimingsLine(timings) {
   return parts.join(" · ");
 }
 
-/** Stream dropped/selected files to POST /api/events/{id}/upload one by one with live UI rows. */
-export async function uploadFileList(fileList) {
+/** Upload files one by one into the event that was open when the driver chose them, then process that event. */
+async function uploadFiles(eventId, fileList) {
   if (state.offline) {
-    showToast("Uploads require the local Apex Hunter Python server.", "warn");
+    showToast("Uploads need the app. This page is a saved report.", "warn");
     return;
   }
-  if (!state.eventId) {
-    showToast("Create or select an event first.", "warn");
+  if (!eventId) {
+    showToast("Create an event first.", "warn");
     return;
   }
-  const files = Array.from(fileList || []).filter((f) => {
-    // Skip macOS Finder AppleDouble (._*), hidden dotfiles, and __MACOSX/ entries from USB drives/folders
-    if (!f.name || f.name.startsWith(".") || f.name.startsWith("._")) return false;
-    const relParts = (f.webkitRelativePath || "").split("/");
-    if (relParts.some((p) => p.startsWith(".") || p === "__MACOSX")) return false;
-    const low = f.name.toLowerCase();
-    return low.endsWith(".mp4") || low.endsWith(".zip") || low.endsWith(".json") || low.endsWith(".csv");
+  const files = Array.from(fileList).filter((f) => {
+    // A drive that a Mac has used holds hidden copies, such as ._name.mp4 and __MACOSX.
+    const parts = (f.webkitRelativePath || f.name).split("/");
+    return /\.(mp4|zip)$/i.test(f.name) && !parts.some((p) => p.startsWith(".") || p === "__MACOSX");
   });
   if (!files.length) {
-    showToast("No .mp4 or .zip files found in selection.", "warn");
+    showToast("There is no MP4 or ZIP file in the selection.", "warn");
     return;
   }
 
   const queueEl = document.getElementById("uploadQueue");
-  if (queueEl) {
-    queueEl.hidden = false;
-    queueEl.replaceChildren();
-  }
-
-  let okCount = 0;
-  let ttvCount = 0;
+  queueEl.hidden = false;
+  const title = document.createElement("b"); // The list stays when the driver opens another event.
+  title.textContent = `Files for ${eventId}`;
+  queueEl.replaceChildren(title);
+  let saved = 0;
+  let encrypted = 0;
 
   for (const file of files) {
     const row = document.createElement("div");
     row.className = "upload-item mono";
     const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
     row.innerHTML = `<span>${esc(file.name)} (${sizeMb} MB)</span><span class="up-status">Uploading…</span>`;
-    queueEl?.appendChild(row);
+    queueEl.appendChild(row);
     const stEl = row.querySelector(".up-status");
-
     try {
-      const url = `/api/events/${encodeURIComponent(state.eventId)}/upload?filename=${encodeURIComponent(file.name)}`;
-      const res = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "X-Filename": encodeURIComponent(file.name),
-        },
-        body: file,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      const info = data.files?.[0] || {};
+      const url = `/api/events/${encodeURIComponent(eventId)}/upload?filename=${encodeURIComponent(file.name)}`;
+      const { files: [info] } = await apiFetch(url, { method: "POST", body: file });
       if (info.warning === "encrypted_ttv") {
-        ttvCount++;
+        encrypted++;
         row.classList.add("warn");
-        stEl.textContent = "⚠ Encrypted Tesla TTV — decrypt first!";
+        stEl.textContent = "⚠ Encrypted by Tesla";
       } else {
-        okCount++;
+        saved++;
         stEl.textContent = "✓ Saved";
       }
     } catch (err) {
@@ -136,148 +125,214 @@ export async function uploadFileList(fileList) {
     }
   }
 
-  if (ttvCount > 0) {
-    showToast(
-      `${ttvCount} encrypted Tesla TTV clip(s) detected — auto-process paused. Decrypt clips before running the pipeline.`,
-      "err",
-      7000
-    );
-    return;
+  const count = (n) => `${n} ${n === 1 ? "file" : "files"}`;
+  if (encrypted) {
+    showToast(`${count(encrypted)} in ${eventId} ${encrypted === 1 ? "is" : "are"} encrypted by Tesla, so processing did not start. Decrypt the files first.`, "err", 7000);
+  } else if (saved) {
+    showToast(`Uploaded ${count(saved)} to ${eventId}.`, "ok");
+    if (document.getElementById("chkAutoProcess").checked) await startProcessing(eventId, "full");
   }
-  if (okCount > 0) {
-    if (isAutoProcessEnabled()) {
-      showToast(`Uploaded ${okCount} file(s) to raw/. Starting 4-stage Cone-SLAM pipeline…`, "ok");
-      runProcessJob("full");
-    } else {
-      showToast(`Uploaded ${okCount} file(s) to raw/. Click Process Event when ready.`, "ok", 4500);
-      loadEvents(state.eventId);
-    }
-  }
+  await refreshEvents();
 }
 
-export async function runProcessJob(mode = "full") {
-  if (state.offline) {
-    showToast("Processing requires the local Apex Hunter Python server.", "warn");
-    return;
-  }
-  if (!state.eventId) return;
-  const logEl = document.getElementById("paddockJobLog");
-  if (logEl) {
-    logEl.hidden = false;
-    logEl.replaceChildren();
-  }
-  appendJobLog(`[${new Date().toLocaleTimeString()}] Starting ${mode} pipeline…`);
-  try {
-    await triggerProcessing({ mode, skip_vision: false });
-    showToast("Event processing complete!", "ok");
-  } catch (err) {
-    appendJobLog(`ERROR: ${err.message}`);
-    showToast(`Processing failed: ${err.message}`, "err", 6000);
-  }
+function process(mode) {
+  if (state.offline) showToast("Processing needs the app. This page is a saved report.", "warn");
+  else startProcessing(state.eventId, mode);
 }
 
-async function saveRunMeta(runId, patch) {
-  if (state.offline || !state.eventId) return;
+/**
+ * Save an entry of the driver. `run` is a row of the analysis that the driver saw, because a newer one can have other
+ * numbers. It resolves when the event shows the entry. The recalculation goes on in the background.
+ */
+export async function saveEntry(eventId, run, patch) {
+  let job;
   try {
-    await apiFetch(`/api/events/${encodeURIComponent(state.eventId)}/runs/${encodeURIComponent(runId)}/meta?recompute=1`, {
+    job = await apiFetch(`/api/events/${encodeURIComponent(eventId)}/runs/${encodeURIComponent(run.run_id)}/meta`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
+      body: JSON.stringify({ ...patch, recording_key: run.recording_key }),
     });
-    showToast(`Saved ${runId} metadata`, "ok", 2200);
-    await selectEvent(state.eventId, { preserveSelection: true });
   } catch (err) {
-    showToast(`Save failed: ${err.message}`, "err");
+    showToast(`${run.label} was not saved. ${err.message}`, "err", 6000);
+    return;
   }
+  showToast(`Saved. ${run.label}`, "ok", 2200);
+  await reloadEvent(eventId);
+  followProcessing(eventId, job.job_id, { quiet: true });
 }
 
+let tableIsOld = false; // The driver was in the run table when newer data came.
+
+/** Show the runs. A browser saves a changed field when its row goes, so the fields and buttons stay while the driver is in the table. */
 function renderRunsMatrix() {
   const tbody = document.getElementById("runsMatrixBody");
-  if (!tbody) return;
-  const showAll = document.getElementById("chkShowWarmups")?.checked;
-  const runs = state.bundle?.runs || [];
-  const filtered = showAll ? runs : runs.filter((r) => (r.activity_type || "race") === "race");
+  const showAll = document.getElementById("chkShowWarmups").checked;
+  const runs = (state.bundle?.runs || []).filter((r) => showAll || (r.activity_type || "race") === "race");
+  const fresh = document.createElement("tbody");
+  const none = state.bundle?.runs.length
+    ? "This event has only warm-ups or partial runs. Tick Show warm-ups / partials to see them."
+    : noRunReason() || "No runs detected yet. Upload TeslaCam footage and click Process Event.";
+  fresh.innerHTML = runs.map(runRow).join("")
+    || `<tr><td colspan="14" style="text-align:center;color:var(--ink-muted);padding:18px">${esc(none)}</td></tr>`;
 
-  if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="13" style="text-align:center;color:var(--ink-muted);padding:18px">No runs detected yet. Upload TeslaCam footage and click Process Event.</td></tr>`;
+  tableIsOld = tbody.contains(document.activeElement);
+  if (tableIsOld) {
+    for (const row of tbody.rows) {
+      const update = [...fresh.rows].find((tr) => tr.dataset.recording === row.dataset.recording);
+      if (!update) continue;
+      row.className = update.className;
+      const cells = [...update.cells];
+      [...row.cells].forEach((cell, i) => {
+        if (!cell.querySelector("input, button")) cell.replaceWith(cells[i]);
+      });
+    }
     return;
   }
 
-  const bestId = state.bundle?.theoretical_optimal?.best_clean_run_id;
-  const u = speedUnit();
-
-  tbody.innerHTML = filtered
-    .map((r) => {
-      const id = runIdOf(r);
-      const isBest = id === bestId || r.is_best;
-      const adj = runAdjustedTime(r);
-      const tel = r.telemetry_time_s ?? r.elapsed_s ?? r.nose_corrected_s;
-      const off = r.official_time_s;
-      const cones = Number(r.cone_penalties || 0);
-      const dnf = Boolean(r.dnf);
-      const statusPill = r.dnf
-        ? `<span class="pill pill-loss">DNF</span>`
-        : cones > 0
-        ? `<span class="pill pill-warn">+${cones * 2}s (${cones}c)</span>`
-        : r.is_partial || (r.status && r.status !== "complete")
-        ? `<span class="pill">${esc(r.status || "partial")}</span>`
-        : isBest
-        ? `<span class="pill pill-gain">BEST</span>`
-        : `<span class="pill">clean</span>`;
-
-      const rowCls = dnf ? "row-dnf" : isBest ? "row-best" : "";
-      const disabledAttr = state.offline ? "disabled" : "";
-
-      return `
-        <tr class="${rowCls}" data-run-id="${esc(id)}">
-          <td><b>${esc(r.label || id)}</b></td>
-          <td>${statusPill}</td>
-          <td class="mono">${esc((r.clock_str || r.clock || "").slice(-8) || "—")}</td>
-          <td class="mono">${fmtNum(tel, 3)}</td>
-          <td><input class="cell-input" type="number" step="0.001" placeholder="—" value="${Number.isFinite(off) ? off : ""}" data-field="official_time_s" ${disabledAttr}></td>
-          <td><input class="cell-input cell-cones" type="number" min="0" max="20" step="1" value="${cones}" data-field="cone_penalties" ${disabledAttr}></td>
-          <td style="text-align:center"><input type="checkbox" ${dnf ? "checked" : ""} data-field="dnf" ${disabledAttr}></td>
-          <td class="mono"><b>${dnf ? "DNF" : fmtNum(adj, 3)}</b></td>
-          <td class="mono">${fmtMph(r.peak_mph, 1)} ${u}</td>
-          <td class="mono">${fmtNum(r.peak_lat_g, 2)}g</td>
-          <td class="mono">${fmtRoom(r.min_clearance_m)}</td>
-          <td><input class="cell-input cell-notes" type="text" placeholder="Tire PSI / note…" value="${esc(r.notes || "")}" data-field="notes" ${disabledAttr}></td>
-          <td>
-            <button class="btn btn-xs btn-accent-soft" data-load-a="${esc(id)}" title="Load as Run A">A</button>
-            <button class="btn btn-xs btn-ghost" data-load-b="${esc(id)}" title="Compare as Run B">B</button>
-          </td>
-        </tr>
-      `;
-    })
-    .join("");
-
-  // Bind inline editors
-  tbody.querySelectorAll("tr[data-run-id]").forEach((tr) => {
-    const runId = tr.dataset.runId;
-    tr.querySelectorAll("[data-field]").forEach((inp) => {
+  const { eventId } = state;
+  tbody.replaceChildren(...fresh.rows);
+  runs.forEach((run, i) => {
+    const row = tbody.rows[i];
+    row.querySelectorAll("[data-field]").forEach((inp) => {
       inp.addEventListener("change", () => {
-        const field = inp.dataset.field;
-        let val;
+        if (!inp.checkValidity()) {
+          showToast(`${run.label} was not saved. ${inp.validationMessage}`, "err", 6000);
+          return;
+        }
+        let val = inp.value;
         if (inp.type === "checkbox") val = inp.checked;
         else if (inp.type === "number") val = inp.value === "" ? null : Number(inp.value);
-        else val = inp.value;
-        saveRunMeta(runId, { [field]: val });
+        saveEntry(eventId, run, { [inp.dataset.field]: val });
       });
     });
+    row.querySelector("[data-load-a]").addEventListener("click", async () => {
+      if (await setRuns(run.id, state.runBId)) setView("cockpit");
+    });
+    row.querySelector("[data-load-b]").addEventListener("click", async () => {
+      if (await setRuns(state.runAId, run.id)) setView("cockpit");
+    });
   });
+}
 
-  tbody.querySelectorAll("[data-load-a]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      await setRuns(btn.dataset.loadA, state.runBId);
-      setView("cockpit");
-    });
-  });
-  tbody.querySelectorAll("[data-load-b]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      await setRuns(state.runAId, btn.dataset.loadB);
-      setView("cockpit");
-    });
-  });
+function runRow(r) {
+  const id = runIdOf(r);
+  const isBest = id === state.bundle.best_clean_run_id;
+  const adj = runAdjustedTime(r);
+  const tel = r.telemetry_time_s ?? r.elapsed_s ?? r.nose_corrected_s;
+  const off = r.official_time_s;
+  const cones = Number(r.cone_penalties || 0);
+  const dnf = Boolean(r.dnf);
+  const statusPill = r.excluded
+    ? `<span class="pill">Excluded</span>`
+    : r.dnf
+    ? `<span class="pill pill-loss">DNF</span>`
+    : cones > 0
+    ? `<span class="pill pill-warn">+${cones * 2}s (${cones}c)</span>`
+    : r.is_partial || (r.status && r.status !== "complete")
+    ? `<span class="pill">${esc(r.status || "partial")}</span>`
+    : inDoubt(r)
+    ? `<span class="pill pill-warn">${isBest ? "Best · " : ""}Review</span>`
+    : isBest
+    ? `<span class="pill pill-gain">BEST</span>`
+    : `<span class="pill">Recorded</span>`;
+
+  const rowCls = dnf ? "row-dnf" : isBest && !inDoubt(r) ? "row-best" : "";
+  const disabledAttr = state.offline ? "disabled" : "";
+
+  return `
+    <tr class="${rowCls}" data-run-id="${esc(id)}" data-recording="${esc(r.recording_key)}">
+      <td><b>${esc(r.label || id)}</b></td>
+      <td>${statusPill}${r.suspected_off_course ? ` <span class="pill pill-warn">Check line</span>` : ""}</td>
+      <td class="mono">${esc((r.clock_str || r.clock || "").slice(-8) || "—")}</td>
+      <td class="mono">${fmtNum(tel, 3)} ${r.raw_rank ? `<span class="pill">#${Number(r.raw_rank)}</span>` : ""}</td>
+      <td><input class="cell-input" type="number" step="0.001" placeholder="—" value="${Number.isFinite(off) ? off : ""}" data-field="official_time_s" ${disabledAttr}></td>
+      <td><input class="cell-input cell-cones" type="number" min="0" max="20" step="1" placeholder="?" value="${r.open_cones.length ? "" : cones}" data-field="cone_penalties" ${disabledAttr}></td>
+      <td style="text-align:center"><input type="checkbox" ${dnf ? "checked" : ""} data-field="dnf" ${disabledAttr}></td>
+      <td style="text-align:center"><input type="checkbox" ${r.excluded ? "checked" : ""} data-field="excluded" title="Leave this run out of the comparisons" ${disabledAttr}></td>
+      <td class="mono"><b>${dnf ? "DNF" : fmtNum(adj, 3)}</b></td>
+      <td class="mono">${fmtMph(r.peak_mph, 1)} ${speedUnit()}</td>
+      <td class="mono">${fmtNum(r.peak_lat_g, 2)}g</td>
+      <td class="mono">${fmtRoom(r.min_clearance_m)}</td>
+      <td><input class="cell-input cell-notes" type="text" placeholder="Tire PSI / note…" value="${esc(r.notes || "")}" data-field="notes" ${disabledAttr}></td>
+      <td>
+        <button class="btn btn-xs btn-accent-soft" data-load-a="${esc(id)}" title="Load as Run A">A</button>
+        <button class="btn btn-xs btn-ghost" data-load-b="${esc(id)}" title="Compare as Run B">B</button>
+      </td>
+    </tr>`;
+}
+
+function closePassReview() {
+  const player = document.getElementById("passPlayer");
+  player.pause();
+  player.onloadedmetadata = player.ontimeupdate = player.onerror = null;
+  player.removeAttribute("src");
+  player.load();
+  document.getElementById("passReview").hidden = true;
+}
+
+function showPassReview(label, cue) {
+  const player = document.getElementById("passPlayer");
+  const caption = document.getElementById("passCaption");
+  document.getElementById("passReview").hidden = false;
+  caption.textContent = `${label} · ${cue.cone_id} · Rear camera at ${cue.pts_s.toFixed(3)} s · ½ speed`;
+  playSighting(player, cue, () => { caption.textContent = `Original clip unavailable. ${cue.relpath}`; });
+}
+
+function renderEvidence() {
+  const b = state.bundle;
+  const card = document.getElementById("evidenceCard");
+  const rev = b?.review;
+  card.hidden = !rev;
+  if (!rev) return;
+
+  const summary = [];
+  const official = rev.official_check;
+  if (Number.isFinite(official.loo_median_abs_s)) {
+    summary.push(`${official.count} official times · Median error ${(1000 * official.loo_median_abs_s).toFixed(0)} ms after estimating each offset from the other runs.`);
+  } else {
+    summary.push(official.count ? `${official.count} official comparisons. Need three to check the offset.` : "No official timing comparison available.");
+  }
+  if (!rev.clean_finishes) summary.push("No clean run.");
+  if (rev.has_cone_map) {
+    summary.push(`${rev.slalom_checks} slalom checks, ${rev.unverified_slaloms.length} unverified, ${rev.review_slaloms.length} flagged.`);
+    summary.push(`${rev.rear_checks} of ${rev.rear_candidates} close passes reviewed by camera. ${rev.review_passes} flagged. Scoring is manual.`);
+  } else {
+    summary.push("No verified cone map. Run full processing for clearance checks.");
+  }
+  document.getElementById("evidenceSummary").textContent = summary.join(" ");
+  const links = document.getElementById("passLinks");
+  links.replaceChildren();
+  const checks = b.calibration?.qa?.rear_review?.runs || {};
+  const tbody = document.getElementById("evidenceRows");
+  tbody.replaceChildren();
+  for (const r of b.runs) {
+    const q = r.review;
+    const label = r.label || r.id;
+    for (const cue of checks[r.id] || []) {
+      if (!cue.review) continue;
+      const button = document.createElement("button");
+      button.className = "btn btn-xs btn-accent-soft";
+      button.type = "button";
+      const available = hasLocalClip(cue.relpath);
+      button.textContent = `${available ? "▶ " : ""}${label} · ${cue.cone_id}`;
+      button.disabled = !available;
+      button.title = available ? "Review original rear camera at half speed" : "Open the event with its original rear camera clip";
+      button.addEventListener("click", () => showPassReview(label, cue));
+      links.append(button);
+    }
+    if (!q) continue;
+    const longest = q.gaps.reduce((a, g) => !a || g.duration_s > a.duration_s ? g : a, null);
+    const values = [
+      label, timingSource(q.start_source), timingSource(q.finish_source),
+      `${fmtNum(q.observed_pct, 2)}%`,
+      longest ? `${fmtNum(longest.duration_s, 3)} s at ${fmtNum(longest.start_s, 2)} s` : "—",
+      q.paired_frames ? `${fmtNum(q.camera_disagreement_median_deg, 2)}° · ${q.paired_frames} pairs` : "—",
+      `${q.rear_checks}` + (q.review_cones.length ? ` · ${q.review_cones.join(", ")}` : ""),
+      q.unusable_splits.map(s => s.replace("seg_", "S")).join(", ") || "—",
+    ];
+    const tr = tbody.insertRow();
+    for (const v of values) tr.insertCell().textContent = v;
+  }
 }
 
 function renderDiagnostics() {
@@ -290,7 +345,7 @@ function renderDiagnostics() {
     return;
   }
 
-  const issues = b.issues || [];
+  const issues = [...(b.issues || []), ...(b.last_run_timings?.warnings || [])];
   if (badge) {
     badge.textContent = `${issues.length} alert${issues.length === 1 ? "" : "s"}`;
     badge.className = `pill mono ${issues.length ? "pill-warn" : "pill-gain"}`;
@@ -308,7 +363,11 @@ function renderDiagnostics() {
   const calHtml = Object.keys(cal).length
     ? `Cones mapped: ${(b.cones || []).length}<br>` +
       Object.entries(calQa)
-        .map(([k, v]) => `${k}: ${typeof v === "number" ? v.toFixed(3) : esc(v)}`)
+        .filter(([, v]) => typeof v === "number" || typeof v === "string")
+        .map(([k, v]) => {
+          if (k.endsWith("_m")) return `${esc(k.slice(0, -2).replaceAll("_", " "))} · ${fmtDist(v, 3)}`;
+          return `${esc(k.replaceAll("_", " "))} · ${typeof v === "number" ? fmtNum(v, Number.isInteger(v) ? 0 : 3) : esc(v)}`;
+        })
         .join("<br>")
     : "Vision cone calibration not run yet.";
 
@@ -321,7 +380,7 @@ function renderDiagnostics() {
     slam.skipped !== true &&
     (!slam.status || ["locked", "ok", "applied"].includes(String(slam.status).toLowerCase()))
   );
-  let slamHtml = `<span style="color:var(--ink-muted)">GPS+IMU only — run Full Pipeline with Vision to enable Cone-SLAM.</span>`;
+  let slamHtml = `<span style="color:var(--ink-muted)">GPS and IMU only. Process the full event to align the runs with the cones.</span>`;
   if (slamActive) {
     const pick = (keys) => {
       for (const k of keys) {
@@ -333,8 +392,8 @@ function renderDiagnostics() {
     const sc1 = pick(["cone_scatter_after_m", "scatter_after_m", "median_scatter_after_m"]);
     const ho0 = pick(["heldout_reproj_before_m", "heldout_residual_before_m", "held_out_residual_before_m"]);
     const ho1 = pick(["heldout_reproj_after_m", "heldout_residual_after_m", "held_out_residual_after_m"]);
-    const side0 = pick(["side_cam_lat_before_m"]);
-    const side1 = pick(["side_cam_lat_after_m"]);
+    const side0 = pick(["heldout_side_lat_before_m"]);
+    const side1 = pick(["heldout_side_lat_after_m"]);
     const rms = pick(["pose_shift_rms_m", "rms_pose_shift_m", "rms_shift_m"]);
     const maxS = pick(["pose_shift_max_m", "max_pose_shift_m", "max_shift_m"]);
     const step = pick(["max_kinematic_step_err_m", "max_step_err_m", "kinematic_step_max_m"]);
@@ -343,22 +402,19 @@ function renderDiagnostics() {
     const obsN = pick(["observations_total", "observations_used", "n_observations"]);
 
     const lines = [`<span class="pill pill-gain mono" style="margin-bottom:4px;display:inline-block">Cone-SLAM Locked</span>`];
-    if (sc0 != null && sc1 != null) {
-      const pct = sc0 > 1e-6 ? ((1 - sc1 / sc0) * 100).toFixed(0) : "0";
-      lines.push(`Cone scatter: <b>${sc0.toFixed(3)}m → ${sc1.toFixed(3)}m</b> (−${pct}%)`);
-    }
-    if (ho0 != null && ho1 != null) {
-      const pct = ho0 > 1e-6 ? ((1 - ho1 / ho0) * 100).toFixed(0) : "0";
-      lines.push(`Held-out reproj (20% CV): <b>${ho0.toFixed(3)}m → ${ho1.toFixed(3)}m</b> (−${pct}%)`);
-    }
-    if (side0 != null && side1 != null) {
-      const pct = side0 > 1e-6 ? ((1 - side1 / side0) * 100).toFixed(0) : "0";
-      lines.push(`Side-cam lateral err: <b>${side0.toFixed(3)}m → ${side1.toFixed(3)}m</b> (−${pct}%)`);
-    }
+    const movement = (label, a, b) => {
+      if (a == null || b == null) return;
+      lines.push(`${label} <b>${fmtDist(a, 3)} → ${fmtDist(b, 3)}</b>`);
+    };
+    movement("Cone scatter", sc0, sc1);
+    movement("Held-out median", ho0, ho1);
+    movement("Held-out 90th percentile", slam.heldout_reproj_p90_before_m, slam.heldout_reproj_p90_after_m);
+    movement("Held-out side median", side0, side1);
+    if (ho1 != null) lines.push("Checks use held-out observations with shared camera calibration and cone IDs.");
     if (rms != null || maxS != null) {
-      lines.push(`Drift corrected: ${rms != null ? `${rms.toFixed(2)}m RMS` : ""}${rms != null && maxS != null ? " / " : ""}${maxS != null ? `${maxS.toFixed(2)}m max` : ""}`);
+      lines.push(`Drift corrected: ${rms != null ? `${fmtDist(rms, 2)} RMS` : ""}${rms != null && maxS != null ? " / " : ""}${maxS != null ? `${fmtDist(maxS, 2)} max` : ""}`);
     }
-    if (step != null) lines.push(`Max kinematic step err: ${step.toFixed(4)}m`);
+    if (step != null) lines.push(`Max kinematic step err: ${fmtDist(step, 4)}`);
     if (runsN != null || obsN != null || conesN != null) {
       const bits = [];
       if (runsN != null) bits.push(`${Math.round(runsN)} runs`);
@@ -382,7 +438,7 @@ function renderDiagnostics() {
   const issuesHtml = issues.length
     ? issues
         .map((it) => {
-          const msg = typeof it === "string" ? it : `${it.code ? `[${it.code}] ` : ""}${it.relpath ? it.relpath + ": " : ""}${it.message || ""}`;
+          const msg = typeof it === "string" ? it : `${it.code ? `[${it.code}] ` : ""}${it.relpath ? it.relpath + ": " : ""}${localizeText(it.message)}`;
           return `<div class="val-warn">• ${esc(msg)}</div>`;
         })
         .join("")
@@ -406,15 +462,17 @@ function renderDiagnostics() {
 function exportRunsCsv() {
   const runs = state.bundle?.runs || [];
   if (!runs.length) return;
-  const cols = ["run_id", "label", "activity_type", "status", "telemetry_time_s", "official_time_s", "cone_penalties", "dnf", "peak_mph", "peak_lat_g", "peak_brake_g", "min_clearance_m", "notes"];
+  const cols = ["run_id", "label", "activity_type", "status", "raw_rank", "telemetry_time_s", "official_time_s", "official_source", "recording_key", "eligible", "excluded", "start_source", "finish_source", "observed_pct", "max_gap_s", "paired_frames", "camera_disagreement_median_deg", "review_cones", "unusable_splits", "cone_penalties", "dnf", "peak_mph", "peak_lat_g", "peak_brake_g", "min_clearance_m", "notes"];
   const lines = [cols.join(",")];
   for (const r of runs) {
     lines.push(
       cols
         .map((k) => {
-          const v = k === "run_id" ? runIdOf(r) : r[k];
+          const v = k === "run_id" ? runIdOf(r)
+            : k === "max_gap_s" && r.review ? Math.max(0, ...r.review.gaps.map(g => g.duration_s))
+            : r[k] ?? r.review?.[k];
           const s = v == null ? "" : String(v);
-          return s.includes(",") || s.includes('"') ? `"${s.replace(/"/g, '""')}"` : s;
+          return /[,"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
         })
         .join(",")
     );
@@ -427,6 +485,18 @@ function exportRunsCsv() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** All files under a dropped entry. readEntries returns a folder in batches of at most 100. */
+async function filesUnder(entry) {
+  if (entry.isFile) return [await new Promise((resolve, reject) => entry.file(resolve, reject))];
+  const reader = entry.createReader();
+  const files = [];
+  for (;;) {
+    const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    if (!batch.length) return files;
+    for (const child of batch) files.push(...(await filesUnder(child)));
+  }
+}
+
 function bindDropZone(zoneEl) {
   if (!zoneEl) return;
   zoneEl.addEventListener("dragover", (e) => {
@@ -437,40 +507,18 @@ function bindDropZone(zoneEl) {
   zoneEl.addEventListener("drop", async (e) => {
     e.preventDefault();
     zoneEl.classList.remove("dragover");
-    // Handle dragged folders via DataTransferItem.webkitGetAsEntry if supported
-    const items = e.dataTransfer?.items;
-    if (items && items.length && items[0].webkitGetAsEntry) {
-      const collected = [];
-      const walk = (entry) =>
-        new Promise((resolve) => {
-          if (entry.isFile) {
-            entry.file((f) => { collected.push(f); resolve(); }, () => resolve());
-          } else if (entry.isDirectory) {
-            const reader = entry.createReader();
-            reader.readEntries(async (entries) => {
-              for (const child of entries) await walk(child);
-              resolve();
-            }, () => resolve());
-          } else {
-            resolve();
-          }
-        });
-      for (const item of items) {
-        const entry = item.webkitGetAsEntry();
-        if (entry) await walk(entry);
-      }
-      if (collected.length) {
-        uploadFileList(collected);
-        return;
-      }
-    }
-    if (e.dataTransfer?.files?.length) {
-      uploadFileList(e.dataTransfer.files);
+    // The browser clears the item list as soon as this handler waits. The driver can also open another event by then.
+    const { eventId } = state;
+    const entries = Array.from(e.dataTransfer.items, (item) => item.webkitGetAsEntry()).filter(Boolean);
+    try {
+      uploadFiles(eventId, (await Promise.all(entries.map(filesUnder))).flat());
+    } catch (err) {
+      showToast(`Could not read the dropped files. ${err.message}`, "err");
     }
   });
 }
 
-// ---------- Session Health · Tire Grip, Front Bite & EV Power Trends ----------
+// ---------- Session Health · Tire Grip, Response & EV Power Trends ----------
 const KW_TO_HP = 1.34102209;
 const trendSeries = { grip: true, bite: true, power: true, lap: false };
 let trendCanvas = null;
@@ -501,27 +549,25 @@ function fmtPowerVal(kw, wkg) {
   return `${(kw * KW_TO_HP).toFixed(0)} hp (${kw.toFixed(0)} kW)`;
 }
 
-function tireStateMeta(st) {
-  const s = String(st || "optimal").toLowerCase();
+function loadStateMeta(st) {
   const map = {
-    peak: { label: "PEAK", cls: "pill-gain" },
-    optimal: { label: "OPTIMAL", cls: "pill-gain" },
-    warming: { label: "WARMING", cls: "" },
-    cold: { label: "COLD", cls: "" },
-    fading: { label: "FADING", cls: "pill-loss" },
-    sight_lap: { label: "SIGHT LAP", cls: "" },
-    off_course: { label: "OFF COURSE", cls: "pill-warn" },
+    peak: { label: "PEAK LOAD", cls: "pill-gain" },
+    above: { label: "AT OR ABOVE 100", cls: "" },
+    below: { label: "BELOW 100", cls: "" },
+    drop: { label: "LOAD DROP", cls: "pill-loss" },
+    baseline: { label: "BASELINE", cls: "" },
+    slow: { label: "SLOWER PACE", cls: "" },
+    incomplete: { label: "CHECK COVERAGE", cls: "pill-warn" },
   };
-  return map[s] || { label: s.toUpperCase(), cls: "" };
+  return map[st] || { label: "UNRATED", cls: "" };
 }
 
-function selectTrendRunAsA(runId) {
-  if (!runId) return;
-  let nextB = state.runBId;
-  if (nextB === runId) {
-    nextB = state.runAId && state.runAId !== runId ? state.runAId : OPTIMAL_ID;
-  }
-  setRuns(runId, nextB);
+function outsideBaseline(r) {
+  return r.is_sight_lap || r.off_course || r.load_state === "unrated";
+}
+
+async function selectTrendRunAsA(runId) {
+  if (!runId || !await setRuns(runId, state.runBId)) return;
   const stRuns = state.bundle?.session_trends?.runs || [];
   const rec = stRuns.find((r) => r.run_id === runId);
   showToast(`Loaded ${rec?.label || runId} as Run A`, "ok", 2200);
@@ -535,22 +581,22 @@ function renderSessionTrendsHeaderAndAlerts() {
   const pwrBtn = document.getElementById("btnTrendPower");
 
   if (pwrBtn) {
-    pwrBtn.textContent = state.units === "metric" ? "EV Power (>72 km/h)" : "EV Power (>45 mph)";
+    pwrBtn.textContent = state.units === "metric" ? "Est. power (72–95 km/h)" : "Est. power (45–59 mph)";
   }
 
   if (!st || !Array.isArray(st.runs) || !st.runs.length) {
     if (peakBadge) peakBadge.hidden = true;
     if (summaryEl) {
-      summaryEl.textContent = "Track tire warm-up, late-heat fade, front bite & straight-line EV power across heats.";
+      summaryEl.textContent = "Compare observed loads, steering response and estimated wheel power across heats.";
     }
     if (alertsEl) alertsEl.innerHTML = "";
     return;
   }
 
   if (peakBadge) {
-    if (st.peak_grip_label && Number.isFinite(st.peak_grip_index)) {
+    if (st.peak_grip_label && Number.isFinite(st.peak_grip_index) && st.baseline?.run_ids?.length > 1) {
       peakBadge.hidden = false;
-      peakBadge.textContent = `★ Peak Grip: ${st.peak_grip_label} (${st.peak_grip_index.toFixed(1)})`;
+      peakBadge.textContent = `Highest load · ${st.peak_grip_label} (${st.peak_grip_index.toFixed(1)})`;
     } else {
       peakBadge.hidden = true;
     }
@@ -559,15 +605,15 @@ function renderSessionTrendsHeaderAndAlerts() {
   if (summaryEl) {
     const hc = st.heat_comparison;
     if (hc && Number.isFinite(hc.early_heat) && Number.isFinite(hc.late_heat)) {
-      const pwrLbl = state.units === "metric" ? ">72 km/h Power" : ">45 mph Power";
+      const pwrLbl = state.units === "metric" ? "Est. power 72–95 km/h" : "Est. power 45–59 mph";
       const parts = [];
-      if (Number.isFinite(hc.grip_delta_pct)) parts.push(`Grip ${fmtSigned(hc.grip_delta_pct, 1, "%")}`);
-      if (Number.isFinite(hc.bite_delta_pct)) parts.push(`Front Bite ${fmtSigned(hc.bite_delta_pct, 1, "%")}`);
-      if (Number.isFinite(hc.push_delta_deg)) parts.push(`Push ${fmtSigned(hc.push_delta_deg, 1, "°")}`);
+      if (Number.isFinite(hc.grip_delta_pct)) parts.push(`Load ${fmtSigned(hc.grip_delta_pct, 1, "%")}`);
+      if (Number.isFinite(hc.bite_delta_pct)) parts.push(`Response ${fmtSigned(hc.bite_delta_pct, 1, "%")}`);
+      if (Number.isFinite(hc.push_delta_deg)) parts.push(`Steering excess ${fmtSigned(hc.push_delta_deg, 1, "°")}`);
       if (Number.isFinite(hc.hi_power_delta_pct)) parts.push(`${pwrLbl} ${fmtSigned(hc.hi_power_delta_pct, 1, "%")}`);
-      summaryEl.textContent = `Heat ${hc.late_heat} vs Heat ${hc.early_heat}: ${parts.join(" · ")} · Click any run dot to load as Run A`;
+      summaryEl.textContent = `Heat ${hc.late_heat} vs Heat ${hc.early_heat} · ${parts.join(" · ")}`;
     } else {
-      summaryEl.textContent = `${st.runs.length} run${st.runs.length === 1 ? "" : "s"} tracked · Dashed line = event median (100) · Click any run dot to load as Run A`;
+      summaryEl.textContent = `${st.runs.length} run${st.runs.length === 1 ? "" : "s"} tracked · ${st.baseline ? `${st.baseline.run_ids.length} in baseline · 100 uses component medians` : 'Select a run to inspect it'}`;
     }
   }
 
@@ -585,7 +631,7 @@ function renderSessionTrendsHeaderAndAlerts() {
         return `
           <div class="trend-alert type-${esc(typ)}${clickCls}"${ridAttr} title="${a.run_id ? "Click to load this run as Run A" : ""}">
             <span class="ta-icon">${icon}</span>
-            <span><span class="ta-title">${esc(titleTxt)}</span>${detailTxt ? ` <span class="ta-detail">— ${esc(detailTxt)}</span>` : ""}</span>
+            <span><span class="ta-title">${esc(titleTxt)}</span>${detailTxt ? ` <span class="ta-detail">${esc(detailTxt)}</span>` : ""}</span>
           </div>
         `;
       })
@@ -672,7 +718,7 @@ function drawSessionTrends() {
     ctx.font = "600 12px Consolas, monospace";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("Process an event with 1+ runs to view Tire Grip, Front Bite & EV Power trends.", W / 2, H / 2);
+    ctx.fillText("Process a run to see its load and power.", W / 2, H / 2);
     return;
   }
 
@@ -680,16 +726,17 @@ function drawSessionTrends() {
   if (runs.length === 1) {
     const r = runs[0];
     const cards = [
-      { label: "GRIP INDEX", val: Number.isFinite(r.grip_index) ? r.grip_index.toFixed(1) : "100.0", sub: `Comb P98 ${fmtNum(r.comb_p98_g, 2)}g`, col: colGrip },
-      { label: "FRONT BITE / PUSH", val: Number.isFinite(r.front_bite) ? r.front_bite.toFixed(2) : "—", sub: `Push P90 ${fmtNum(r.push_p90_deg, 1)}°`, col: colBite },
-      { label: "SUST 0.8s LAT / BRAKE", val: `${fmtNum(r.lat_08s_top3_g, 2)}g`, sub: `Brake 0.5s ${fmtNum(r.brake_05s_g, 2)}g`, col: colLap },
-      { label: state.units === "metric" ? "EV WOT (>72 KM/H)" : "EV WOT (>45 MPH)", val: fmtPowerVal(r.wot_power_hi_kw ?? r.wot_power_p90_kw, r.wot_power_hi_wkg ?? r.wot_power_p90_wkg), sub: `Exit WOT ${fmtNum(r.exit_wot_g, 2)}g`, col: colPower },
+      { label: "LOAD INDEX", val: Number.isFinite(r.grip_index) ? r.grip_index.toFixed(1) : "—", sub: `Comb P98 ${fmtNum(r.comb_p98_g, 2)}g`, col: colGrip },
+      { label: "RESPONSE", val: Number.isFinite(r.front_bite) ? r.front_bite.toFixed(2) : "—", sub: `Excess P90 ${fmtNum(r.push_p90_deg, 1)}°`, col: colBite },
+      { label: "0.8 s LAT / BRAKE", val: `${fmtNum(r.lat_08s_top3_g, 2)}g`, sub: `Brake 0.5s ${fmtNum(r.brake_05s_g, 2)}g`, col: colLap },
+      { label: state.units === "metric" ? "EST. 72–95 KM/H" : "EST. 45–59 MPH", val: fmtPowerVal(r.wot_power_hi_kw, r.wot_power_hi_wkg), sub: `Exit WOT ${fmtNum(r.exit_wot_g, 2)}g`, col: colPower },
     ];
     const gap = 12;
     const padX = 18;
-    const cardW = (W - padX * 2 - gap * (cards.length - 1)) / cards.length;
-    const cardY = 46;
-    const cardH = Math.min(126, H - 96);
+    const cols = W < 640 ? 2 : 4;
+    const rows = cards.length / cols;
+    const cardW = (W - padX * 2 - gap * (cols - 1)) / cols;
+    const cardH = Math.min(126, (H - 96 - gap * (rows - 1)) / rows);
 
     ctx.fillStyle = ink;
     ctx.font = "700 12px Consolas, monospace";
@@ -698,7 +745,8 @@ function drawSessionTrends() {
     ctx.fillText(`${r.label || r.run_id} · Heat 1 Baseline (${r.clock || "—"})`, padX, 24);
 
     cards.forEach((c, idx) => {
-      const x = padX + idx * (cardW + gap);
+      const x = padX + (idx % cols) * (cardW + gap);
+      const cardY = 46 + Math.floor(idx / cols) * (cardH + gap);
       ctx.fillStyle = isDark ? "rgba(24, 35, 48, 0.85)" : "rgba(255, 255, 255, 0.92)";
       ctx.strokeStyle = gridStrong;
       ctx.lineWidth = 1;
@@ -711,23 +759,23 @@ function drawSessionTrends() {
       ctx.fillRect(x, cardY + 6, 3, cardH - 12);
 
       ctx.fillStyle = inkMuted;
-      ctx.font = "700 10px Consolas, monospace";
-      ctx.fillText(c.label, x + 12, cardY + 22);
+      ctx.font = "700 12px Consolas, monospace";
+      ctx.fillText(c.label, x + 12, cardY + 16);
 
       ctx.fillStyle = ink;
       ctx.font = "700 20px Consolas, monospace";
       ctx.fillText(c.val, x + 12, cardY + cardH * 0.54);
 
       ctx.fillStyle = inkDim;
-      ctx.font = "600 11px Consolas, monospace";
-      ctx.fillText(c.sub, x + 12, cardY + cardH - 20);
+      ctx.font = "600 12px Consolas, monospace";
+      ctx.fillText(c.sub, x + 12, cardY + cardH - 14);
     });
 
     ctx.fillStyle = inkMuted;
-    ctx.font = "600 11px Consolas, monospace";
+    ctx.font = "600 12px Consolas, monospace";
     ctx.textAlign = "center";
-    ctx.fillText("Drop Heat 2+ TeslaCam clips to track tire warm-up, late-heat fade & EV SoC power trends.", W / 2, H - 20);
-    trendHitPts.push({ idx: 0, run: r, x: W / 2, yGrip: cardY + cardH / 2 });
+    ctx.fillText("Add a second run to compare.", W / 2, H - 20);
+    trendHitPts.push({ idx: 0, run: r, x: W / 2, yGrip: H / 2 });
     return;
   }
 
@@ -743,7 +791,7 @@ function drawSessionTrends() {
   const edgePad = Math.min(44, plotW / (n * 2.2));
   const xAt = (i) => (n === 1 ? padL + plotW / 2 : padL + edgePad + (i / (n - 1)) * Math.max(10, plotW - 2 * edgePad));
 
-  const cleanRuns = runs.filter((r) => !r.is_sight_lap && !r.off_course);
+  const cleanRuns = runs.filter((r) => !outsideBaseline(r));
   const domainSrc = cleanRuns.length >= 2 ? cleanRuns : runs;
 
   // Domains for each series (anchor scale to clean non-sight-lap runs so a slow sight lap never flattens the chart)
@@ -756,13 +804,13 @@ function drawSessionTrends() {
     biteCleanVals.length >= 2 ? biteCleanVals : runs.map((r) => r.front_bite),
     { minSpan: 0.14, padFrac: 0.24 }
   );
-  const pwrRaw = (r) => (Number.isFinite(r.wot_power_hi_kw) ? r.wot_power_hi_kw : r.wot_power_p90_kw);
+  const pwrRaw = (r) => r.wot_power_hi_kw;
   const pwrCleanVals = domainSrc.map(pwrRaw).filter(Number.isFinite);
   const powerDom = computeSeriesDomain(
     pwrCleanVals.length >= 2 ? pwrCleanVals : runs.map(pwrRaw),
     { minSpan: 16, padFrac: 0.24 }
   );
-  const lapRaw = (r) => (Number.isFinite(r.official_time_s) ? r.official_time_s : r.telemetry_time_s);
+  const lapRaw = (r) => r.telemetry_time_s;
   const lapCleanVals = domainSrc.map(lapRaw).filter(Number.isFinite);
   const lapDom = computeSeriesDomain(
     lapCleanVals.length >= 2 ? lapCleanVals : runs.map(lapRaw),
@@ -775,11 +823,11 @@ function drawSessionTrends() {
     return invert ? padT + f * plotH : padT + (1 - f) * plotH;
   };
 
-  // 1. Subtle horizontal gridlines + Left Y-axis ticks (Grip Index)
+  // 1. Subtle horizontal gridlines + Left Y-axis ticks (Load Index)
   const y100 = trendSeries.grip ? yMap(100, gripDom) : null;
   const show100 = y100 != null && y100 >= padT && y100 <= padT + plotH;
   ctx.save();
-  ctx.font = "600 10px Consolas, monospace";
+  ctx.font = "600 12px Consolas, monospace";
   ctx.textBaseline = "middle";
   const tickCount = 4;
   for (let t = 0; t <= tickCount; t++) {
@@ -792,13 +840,13 @@ function drawSessionTrends() {
     ctx.lineTo(W - padR, y);
     ctx.stroke();
 
-    if (trendSeries.grip && (!show100 || Math.abs(y - y100) >= 12)) {
+    if (trendSeries.grip && (!show100 || Math.abs(y - y100) >= 14)) {
       const val = gripDom[1] - frac * (gripDom[1] - gripDom[0]);
       ctx.fillStyle = inkMuted;
       ctx.textAlign = "right";
       ctx.fillText(val.toFixed(0), padL - 7, y);
     }
-    // Right axis: Front Bite when active, else EV Power
+    // Right axis: Response when active, else EV Power
     ctx.textAlign = "left";
     if (trendSeries.bite) {
       const bVal = biteDom[1] - frac * (biteDom[1] - biteDom[0]);
@@ -818,19 +866,19 @@ function drawSessionTrends() {
 
   // Axis captions
   ctx.fillStyle = trendSeries.grip ? colGrip : inkMuted;
-  ctx.font = "700 9.5px Consolas, monospace";
+  ctx.font = "700 12px Consolas, monospace";
   ctx.textAlign = "left";
-  ctx.fillText("GRIP", 6, padT - 12);
+  ctx.fillText("LOAD", 6, padT - 12);
   ctx.textAlign = "right";
   if (trendSeries.bite) {
     ctx.fillStyle = colBite;
-    ctx.fillText("BITE", W - 6, padT - 12);
+    ctx.fillText("RESPONSE", W - 6, padT - 12);
   } else if (trendSeries.power) {
     ctx.fillStyle = colPower;
     ctx.fillText(state.units === "metric" ? "kW" : "HP", W - 6, padT - 12);
   }
 
-  // Dashed 100 Grip Index median baseline
+  // Dashed 100 Load Index median baseline
   if (show100) {
     ctx.strokeStyle = isDark ? "rgba(16, 185, 129, 0.42)" : "rgba(4, 120, 87, 0.36)";
     ctx.lineWidth = 1.2;
@@ -841,7 +889,7 @@ function drawSessionTrends() {
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.fillStyle = colGrip;
-    ctx.font = "700 9.5px Consolas, monospace";
+    ctx.font = "700 12px Consolas, monospace";
     ctx.textAlign = "right";
     ctx.fillText("100", padL - 7, y100);
   }
@@ -870,21 +918,22 @@ function drawSessionTrends() {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      const brkTxt = `${fmtCooldown(r.cooldown_min) || "Heat"} break`;
-      ctx.font = "700 9.5px Consolas, monospace";
+      const pause = fmtCooldown(r.cooldown_min);
+      const brkTxt = W < 560 && pause ? pause : `${pause || "Heat"} break`;
+      ctx.font = "700 12px Consolas, monospace";
       const bw = ctx.measureText(brkTxt).width + 10;
       const bx = clamp(midX - bw / 2, padL + 4, W - padR - bw - 4);
       ctx.fillStyle = isDark ? "rgba(19, 28, 38, 0.92)" : "rgba(255, 255, 255, 0.94)";
       ctx.strokeStyle = gridStrong;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(bx, padT + 4, bw, 16, 4);
+      ctx.roundRect(bx, padT + 4, bw, 18, 4);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = inkDim;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(brkTxt, bx + bw / 2, padT + 12.5);
+      ctx.fillText(brkTxt, bx + bw / 2, padT + 13.5);
       ctx.restore();
 
       curHeat = r.heat ?? curHeat + 1;
@@ -895,7 +944,7 @@ function drawSessionTrends() {
 
   if (heatRanges.length >= 2) {
     ctx.save();
-    ctx.font = "700 9.5px Consolas, monospace";
+    ctx.font = "700 12px Consolas, monospace";
     ctx.fillStyle = inkMuted;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -945,7 +994,7 @@ function drawSessionTrends() {
     for (let i = 1; i < valid.length; i++) {
       const p0 = valid[i - 1];
       const p1 = valid[i];
-      const mutedSeg = p0.run.is_sight_lap || p0.run.off_course || p1.run.is_sight_lap || p1.run.off_course;
+      const mutedSeg = outsideBaseline(p0.run) || outsideBaseline(p1.run);
       const acrossHeat = p1.run.heat != null && p0.run.heat != null && p1.run.heat !== p0.run.heat;
       ctx.setLineDash(mutedSeg || acrossHeat ? [4, 4] : dash);
       ctx.globalAlpha = mutedSeg ? 0.45 : acrossHeat ? 0.65 : 0.95;
@@ -988,9 +1037,9 @@ function drawSessionTrends() {
     const isHov = p.idx === trendHoverIdx;
     const isA = r.run_id === state.runAId;
     const isB = r.run_id === state.runBId;
-    const isPeak = r.run_id === st.peak_grip_run_id || r.tire_state === "peak";
-    const isFade = r.tire_state === "fading";
-    const isMuted = r.is_sight_lap || r.off_course;
+    const isPeak = r.run_id === st.peak_grip_run_id || r.load_state === "peak";
+    const isFade = r.load_state === "drop";
+    const isMuted = outsideBaseline(r);
 
     // Lap Time circle
     if (trendSeries.lap && p.yLap != null) {
@@ -1017,7 +1066,7 @@ function drawSessionTrends() {
       ctx.restore();
     }
 
-    // Front Bite diamond
+    // Response diamond
     if (trendSeries.bite && p.yBite != null) {
       const d = isHov ? 5.6 : 4.2;
       ctx.save();
@@ -1035,7 +1084,7 @@ function drawSessionTrends() {
       ctx.restore();
     }
 
-    // Grip Index primary dot + Peak star / Fade halo
+    // Load Index primary dot + Peak star / Fade halo
     if (trendSeries.grip && p.yGrip != null) {
       ctx.save();
       if (isFade) {
@@ -1052,7 +1101,7 @@ function drawSessionTrends() {
         }
         const fadeY = Math.max(padT + 11, topAnchor - 12);
         ctx.fillStyle = colLoss;
-        ctx.font = "700 8.5px Consolas, monospace";
+        ctx.font = "700 12px Consolas, monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "bottom";
         ctx.fillText("FADE", p.x, fadeY);
@@ -1090,7 +1139,8 @@ function drawSessionTrends() {
 
   // 6. X-axis Run Labels, Clock & Same-Heat Cooldown Labels
   const stepX = n > 1 ? (xAt(n - 1) - xAt(0)) / (n - 1) : plotW;
-  const compactLabels = stepX < 56;
+  const compactLabels = stepX < 64;
+  const every = Math.ceil(28 / stepX);
   ctx.save();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -1101,9 +1151,9 @@ function drawSessionTrends() {
     const isB = r.run_id === state.runBId;
     const lbl = compactLabels ? (r.label || r.run_id).replace(/^Run\s+/i, "R") : (r.label || r.run_id);
 
-    ctx.font = isA || isB ? "700 10.5px Consolas, monospace" : "600 10px Consolas, monospace";
+    ctx.font = `${isA || isB ? 700 : 600} 12px Consolas, monospace`;
     ctx.fillStyle = isA ? colPower : isB ? colBite : ink;
-    ctx.fillText(lbl, p.x, H - 30);
+    if (i % every === 0) ctx.fillText(lbl, p.x, H - 30);
 
     // Subtle active A/B bar underline
     if (isA || isB) {
@@ -1111,35 +1161,36 @@ function drawSessionTrends() {
       ctx.fillRect(p.x - 10, H - 22, 20, 2);
     }
 
-    if (r.clock && stepX >= 36) {
-      ctx.font = "600 9px Consolas, monospace";
+    if (r.clock && stepX >= 40) {
+      ctx.font = "600 12px Consolas, monospace";
       ctx.fillStyle = inkMuted;
       ctx.fillText(String(r.clock).slice(0, 5), p.x, H - 12);
     }
 
     // Same-heat cooldown minutes between runs
-    if (i > 0 && stepX >= 46 && Number.isFinite(r.cooldown_min) && r.cooldown_min > 0.5 && r.cooldown_min < heatBreakMin) {
+    if (i > 0 && !compactLabels && Number.isFinite(r.cooldown_min) && r.cooldown_min > 0.5 && r.cooldown_min < heatBreakMin) {
       const prev = trendHitPts[i - 1];
       if (prev.run.heat === r.heat) {
-        ctx.font = "600 9px Consolas, monospace";
+        ctx.font = "600 12px Consolas, monospace";
         ctx.fillStyle = inkMuted;
-        ctx.fillText(`${Math.round(r.cooldown_min)}m`, (prev.x + p.x) / 2, H - 30);
+        ctx.fillText(`${Math.round(r.cooldown_min)}m`, (prev.x + p.x) / 2, H - 12);
       }
     }
   }
   ctx.restore();
 
-  // 7. Compact Top-Left In-Chart Legend
+  // 7. Compact top-left legend. The series buttons above show the same colors.
+  if (W < 560) return;
   ctx.save();
   let lx = padL + 4;
   const ly = 14;
-  ctx.font = "700 10px Consolas, monospace";
+  ctx.font = "700 12px Consolas, monospace";
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   const legendItems = [
-    trendSeries.grip ? { lbl: "Grip Index", col: colGrip } : null,
-    trendSeries.bite ? { lbl: "Front Bite", col: colBite } : null,
-    trendSeries.power ? { lbl: state.units === "metric" ? "EV Power (>72)" : "EV Power (>45)", col: colPower } : null,
+    trendSeries.grip ? { lbl: "Load Index", col: colGrip } : null,
+    trendSeries.bite ? { lbl: "Response", col: colBite } : null,
+    trendSeries.power ? { lbl: state.units === "metric" ? "Est. kW (72–95)" : "Est. hp (45–59)", col: colPower } : null,
     trendSeries.lap ? { lbl: "Lap Time ↑fast", col: colLap } : null,
   ].filter(Boolean);
   for (const it of legendItems) {
@@ -1166,9 +1217,9 @@ function updateTrendsTooltip(pt, clientX, clientY) {
     return;
   }
   const r = pt.run;
-  const tm = tireStateMeta(r.tire_state);
+  const tm = loadStateMeta(r.load_state);
   const lapT = Number.isFinite(r.official_time_s) ? `${r.official_time_s.toFixed(3)}s (off)` : Number.isFinite(r.telemetry_time_s) ? `${r.telemetry_time_s.toFixed(2)}s` : "—";
-  const pwrLabel = state.units === "metric" ? "WOT >72 km/h" : "WOT >45 mph";
+  const pwrLabel = state.units === "metric" ? "Est. 72–95 km/h" : "Est. 45–59 mph";
   const cdStr = Number.isFinite(r.cooldown_min) && r.cooldown_min > 0.5 ? ` · +${fmtCooldown(r.cooldown_min)}` : "";
 
   tip.innerHTML = `
@@ -1177,11 +1228,11 @@ function updateTrendsTooltip(pt, clientX, clientY) {
       <span class="pill ${tm.cls}">${tm.label}</span>
     </div>
     <div class="tt-row"><span class="tt-k">Lap Time</span><b>${lapT}</b></div>
-    <div class="tt-row"><span class="tt-k">Grip Index</span><b style="color:var(--gain)">${fmtNum(r.grip_index, 1)}</b></div>
+    <div class="tt-row"><span class="tt-k">Load Index</span><b style="color:var(--gain)">${fmtNum(r.grip_index, 1)}</b></div>
     <div class="tt-row"><span class="tt-k">Comb P98 / 0.8s Lat / 0.5s Brk</span><span>${fmtNum(r.comb_p98_g, 2)} / ${fmtNum(r.lat_08s_top3_g, 2)} / ${fmtNum(r.brake_05s_g, 2)}g</span></div>
-    <div class="tt-row"><span class="tt-k">Front Bite / Push P90</span><b style="color:var(--run-b)">${fmtNum(r.front_bite, 2)} · ${fmtNum(r.push_p90_deg, 1)}°</b></div>
+    <div class="tt-row"><span class="tt-k">Response / Steering P90</span><b style="color:var(--run-b)">${fmtNum(r.front_bite, 2)} · ${fmtNum(r.push_p90_deg, 1)}°</b></div>
     <div class="tt-row"><span class="tt-k">${pwrLabel}</span><b style="color:var(--run-a)">${fmtPowerVal(r.wot_power_hi_kw, r.wot_power_hi_wkg)}</b></div>
-    <div class="tt-row"><span class="tt-k">WOT P90 Power / Exit G</span><span>${fmtPowerVal(r.wot_power_p90_kw, r.wot_power_p90_wkg)} · ${fmtNum(r.exit_wot_g, 2)}g</span></div>
+    <div class="tt-row"><span class="tt-k">Est. WOT P90 / G</span><span>${fmtPowerVal(r.wot_power_p90_kw, r.wot_power_p90_wkg)} · ${fmtNum(r.exit_wot_g, 2)}g</span></div>
     <div class="tt-foot">Click dot to load ${esc(r.label || r.run_id)} as Run A</div>
   `;
   tip.hidden = false;
@@ -1259,14 +1310,12 @@ export function initPaddockView() {
   bindDropZone(document.getElementById("paddockDropZone"));
   bindDropZone(document.getElementById("emptyDropZone"));
 
-  document.getElementById("fileInputFiles")?.addEventListener("change", (e) => {
-    if (e.target.files?.length) uploadFileList(e.target.files);
-    e.target.value = "";
-  });
-  document.getElementById("fileInputFolder")?.addEventListener("change", (e) => {
-    if (e.target.files?.length) uploadFileList(e.target.files);
-    e.target.value = "";
-  });
+  for (const id of ["fileInputFiles", "fileInputFolder"]) {
+    document.getElementById(id).addEventListener("change", (e) => {
+      if (e.target.files.length) uploadFiles(state.eventId, e.target.files);
+      e.target.value = "";
+    });
+  }
 
   // New event inline creator
   const newRow = document.getElementById("newEventRow");
@@ -1281,7 +1330,8 @@ export function initPaddockView() {
   document.getElementById("btnCreateEventCancel")?.addEventListener("click", () => {
     if (newRow) newRow.hidden = true;
   });
-  document.getElementById("btnCreateEventConfirm")?.addEventListener("click", async () => {
+  newRow?.addEventListener("submit", async (e) => {
+    e.preventDefault();
     const name = newInput?.value.trim();
     if (!name) return;
     try {
@@ -1292,11 +1342,11 @@ export function initPaddockView() {
       });
       if (newRow) newRow.hidden = true;
       if (newInput) newInput.value = "";
-      showToast(`Created event "${res.name}"`, "ok");
-      await loadEvents(res.id);
-      setView("paddock");
+      showToast(`Created ${res.name}.`, "ok");
+      await refreshEvents();
+      await selectEvent(res.id);
     } catch (err) {
-      showToast(`Could not create event: ${err.message}`, "err");
+      showToast(err.message, "err", 6000);
     }
   });
 
@@ -1311,27 +1361,40 @@ export function initPaddockView() {
   chkEmptyAuto?.addEventListener("change", () => syncAuto(chkEmptyAuto.checked));
 
   // Process controls
-  document.getElementById("btnProcessFull")?.addEventListener("click", () => runProcessJob("full"));
-  document.getElementById("btnProcessFast")?.addEventListener("click", () => runProcessJob("fast"));
-  document.getElementById("btnProcessAnalytics")?.addEventListener("click", () => runProcessJob("analytics_only"));
-  document.getElementById("btnEmptyProcess")?.addEventListener("click", () => runProcessJob("full"));
+  document.getElementById("btnProcessFull").addEventListener("click", () => process("full"));
+  document.getElementById("btnProcessFast").addEventListener("click", () => process("fast"));
+  document.getElementById("btnProcessAnalytics").addEventListener("click", () => process("analytics_only"));
+  document.getElementById("btnEmptyProcess").addEventListener("click", () => process("full"));
   document.getElementById("btnEmptyUpload")?.addEventListener("click", () => {
     setView("paddock");
     document.getElementById("fileInputFiles")?.click();
   });
 
+  const tbody = document.getElementById("runsMatrixBody");
+  // The next element gets the focus only after this event.
+  tbody.addEventListener("focusout", () => setTimeout(() => { if (tableIsOld) renderRunsMatrix(); }));
   document.getElementById("chkShowWarmups")?.addEventListener("change", renderRunsMatrix);
   document.getElementById("btnExportCsv")?.addEventListener("click", exportRunsCsv);
 
+  document.getElementById("passClose").addEventListener("click", closePassReview);
   initSessionTrends();
 
-  bus.on("job:update", (ev) => {
-    if (ev?.message) {
-      appendJobLog(`[${(ev.stage || "job").toUpperCase()} ${Math.round(ev.progress || 0)}%] ${ev.message}`);
-    }
+  // The Back button takes the driver away without an entry. The browser would save the text of the field when it goes.
+  const dropText = () => {
+    const field = document.activeElement;
+    if (field.matches("#runsMatrixBody input")) field.value = field.defaultValue;
+  };
+  bus.on("view:changed", dropText);
+  bus.on("job:update", renderJob);
+  bus.on("event:changed", () => {
+    renderJob();
+    closePassReview();
+    dropText();
+    tbody.replaceChildren();
   });
   bus.on("bundle:loaded", () => {
     renderRunsMatrix();
+    renderEvidence();
     renderDiagnostics();
     renderSessionTrendsHeaderAndAlerts();
     scheduleTrendsDraw();
@@ -1340,10 +1403,12 @@ export function initPaddockView() {
   bus.on("theme:changed", () => scheduleTrendsDraw());
   bus.on("units:changed", () => {
     renderRunsMatrix();
+    renderDiagnostics();
     renderSessionTrendsHeaderAndAlerts();
     scheduleTrendsDraw();
   });
   bus.on("view:changed", (v) => {
     if (v === "paddock") setTimeout(scheduleTrendsDraw, 25);
+    else closePassReview();
   });
 }

@@ -9,6 +9,7 @@ import re
 import shutil
 import tempfile
 import zipfile
+import zlib
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -22,7 +23,6 @@ from .mp4_sei import (
     CorruptMp4Error,
     EncryptedTTVError,
     extract_mp4_sei,
-    extract_mp4_sei_sync_window,
     is_encrypted_ttv_header,
 )
 
@@ -50,8 +50,9 @@ def _camera_rank(cam: str) -> Tuple[int, str]:
         return (len(CAMERA_PREFERENCE), cam)
 
 
-def _cache_filename(relpath: str) -> str:
-    h = hashlib.sha1(relpath.encode("utf-8")).hexdigest()[:12]
+def _cache_filename(relpath: str, size: int, mtime_ns: int) -> str:
+    # Align the SEI array and camera-clock caches to the same source identity.
+    h = hashlib.sha256(f"{relpath}|{size}|{mtime_ns}".encode()).hexdigest()[:20]
     stem = Path(relpath).stem
     safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", stem)
     return f"{safe}__{h}.npz"
@@ -74,7 +75,6 @@ class ClipRecord:
     status: str  # "ok" | "no_sei" | "encrypted_ttv" | "corrupt" | "parked_skipped"
     cache_path: Optional[Path] = None
     arrays: Optional[Dict[str, np.ndarray]] = None
-    sync_only: bool = False
 
 
 @dataclass
@@ -179,7 +179,7 @@ def _unpack_new_zips(
                         tmp_path.replace(target)
                     existing_basenames.add(base.casefold())
                     extracted_paths.append(target)
-        except (zipfile.BadZipFile, OSError, ValueError) as exc:
+        except (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, ValueError) as exc:
             issues.append({"relpath": f"raw/{rel_zip}", "code": "corrupt", "message": f"Failed reading ZIP archive: {exc}"})
     return extracted_paths
 
@@ -233,7 +233,7 @@ def _discover_mp4s(
                 with p.open("rb") as fp:
                     hdr = fp.read(16)
                 if is_encrypted_ttv_header(hdr):
-                    issues.append({"relpath": rel, "code": "encrypted_ttv", "message": "Encrypted Tesla clip — decrypt before upload"})
+                    issues.append({"relpath": rel, "code": "encrypted_ttv", "message": "Encrypted Tesla clip. Decrypt it before you upload it."})
                 else:
                     issues.append({"relpath": rel, "code": "unrecognized_name", "message": "Filename does not match TeslaCam YYYY-MM-DD_HH-MM-SS-camera.mp4"})
             except OSError as exc:
@@ -270,62 +270,23 @@ def _discover_mp4s(
     return sorted((v[1] for v in seen.values()), key=lambda x: (x[2], _camera_rank(x[4]), x[1]))
 
 
-def _ensure_arrays(rec: ClipRecord, full_required: bool = False) -> Optional[Dict[str, np.ndarray]]:
-    """Lazily load cached .npz arrays (or re-extract sync window) for a ClipRecord when needed."""
-    if rec.arrays is not None and (not full_required or not rec.sync_only):
+def _ensure_arrays(rec: ClipRecord) -> Optional[Dict[str, np.ndarray]]:
+    """Load one full-clip exposure table for both sync and measurement."""
+    if rec.arrays is not None:
         return rec.arrays
     if rec.cache_path is not None and rec.cache_path.is_file():
         try:
-            with np.load(rec.cache_path) as npz:
+            with np.load(rec.cache_path, allow_pickle=False) as npz:
                 rec.arrays = {k: npz[k] for k in npz.files}
-            rec.sync_only = False
             return rec.arrays
-        except Exception:
+        except (ValueError, OSError, EOFError, zipfile.BadZipFile):
             pass
     if rec.status == "ok" and rec.abs_path.is_file():
-        try:
-            res = extract_mp4_sei(rec.abs_path) if full_required else extract_mp4_sei_sync_window(rec.abs_path)
-            if res.get("has_sei"):
-                rec.arrays = res["arrays"]
-                rec.sync_only = bool(res.get("sync_only", False))
-                return rec.arrays
-        except Exception:
-            return None
+        result = extract_mp4_sei(rec.abs_path)
+        if result["has_sei"]:
+            rec.arrays = result["arrays"]
+            return rec.arrays
     return None
-
-
-def _best_sync_window_center_t(arr: Dict[str, np.ndarray], window_s: float = 11.0) -> float:
-    """Find presentation timestamp (s) of the highest-activity ~11s window for cross-camera sync."""
-    t = arr["t_s"]
-    n = len(t)
-    if n < 60:
-        return float(t[n // 2]) if n else 0.0
-    t0 = float(t[0])
-    t1 = float(t[-1])
-    if t1 - t0 <= window_s + 2.0:
-        return 0.5 * (t0 + t1)
-
-    steer = arr["steer_deg"]
-    spd = arr["speed_mps"]
-    ax = arr["ax"]
-    best_score = -1.0
-    best_t = 0.5 * (t0 + t1)
-    step_s = 4.0
-    cur = t0
-    while cur + window_s <= t1 + 0.5:
-        lo = int(np.searchsorted(t, cur))
-        hi = int(np.searchsorted(t, cur + window_s))
-        if hi - lo >= 40:
-            sc = (
-                float(np.std(steer[lo:hi])) / 5.0
-                + float(np.std(spd[lo:hi])) / 1.5
-                + float(np.std(ax[lo:hi])) / 1.0
-            )
-            if sc > best_score:
-                best_score = sc
-                best_t = cur + 0.5 * window_s
-        cur += step_s
-    return float(best_t)
 
 
 def _load_or_extract_clip(
@@ -333,7 +294,6 @@ def _load_or_extract_clip(
     prev_clips: Dict[str, dict],
     cache_dir: Path,
     load_arrays: bool = True,
-    sync_target_t_s: Optional[float] = None,
 ) -> Tuple[ClipRecord, Optional[Dict[str, str]], bool]:
     """Load clip metadata/arrays from cache or extract fresh SEI. Returns (record, issue, was_cache_hit)."""
     p, rel, stamp_str, epoch, cam, size, mtime_ns, is_ttv = item
@@ -355,15 +315,14 @@ def _load_or_extract_clip(
             size=size, mtime_ns=mtime_ns, duration_s=0.0, frame_count=0,
             seq_start=-1, seq_end=-1, has_sei=False, status="encrypted_ttv",
         )
-        return rec, {"relpath": rel, "code": "encrypted_ttv", "message": "Encrypted Tesla TTV clip — decrypt before upload"}, False
+        return rec, {"relpath": rel, "code": "encrypted_ttv", "message": "Encrypted Tesla clip. Decrypt it before you upload it."}, False
 
-    cache_path = cache_dir / _cache_filename(rel)
+    cache_path = cache_dir / _cache_filename(rel, size, mtime_ns)
     prev = prev_clips.get(rel)
     if prev is not None and prev.get("size") == size and prev.get("mtime_ns") == mtime_ns:
         prev_status = prev.get("status")
         if prev_status == "ok":
-            prev_sync_only = bool(prev.get("sync_only", False))
-            if not load_arrays and (prev_sync_only or cache_path.is_file()):
+            if not load_arrays and cache_path.is_file():
                 rec = ClipRecord(
                     relpath=rel,
                     abs_path=p,
@@ -378,9 +337,7 @@ def _load_or_extract_clip(
                     seq_end=int(prev["seq_end"]),
                     has_sei=True,
                     status="ok",
-                    cache_path=cache_path if cache_path.is_file() else None,
-                    arrays=None,
-                    sync_only=prev_sync_only,
+                    cache_path=cache_path,
                 )
                 return rec, None, True
             if cache_path.is_file():
@@ -403,7 +360,6 @@ def _load_or_extract_clip(
                         status="ok",
                         cache_path=cache_path,
                         arrays=arrays,
-                        sync_only=False,
                     )
                     return rec, None, True
                 except Exception:
@@ -427,10 +383,7 @@ def _load_or_extract_clip(
             return rec, {"relpath": rel, "code": "no_sei", "message": "Valid MP4 but no Tesla SEI metadata found"}, True
 
     try:
-        if sync_target_t_s is not None:
-            res = extract_mp4_sei_sync_window(p, target_t_s=sync_target_t_s)
-        else:
-            res = extract_mp4_sei(p)
+        res = extract_mp4_sei(p)
     except EncryptedTTVError as exc:
         rec = ClipRecord(
             relpath=rel, abs_path=p, stamp=stamp_str, stamp_epoch=epoch, camera=cam,
@@ -456,15 +409,10 @@ def _load_or_extract_clip(
         return rec, {"relpath": rel, "code": "no_sei", "message": "Valid MP4 but no Tesla SEI metadata found"}, False
 
     arrays = res["arrays"]
-    is_sync_only = bool(res.get("sync_only", False))
-    saved_cache: Optional[Path] = None
-    if not is_sync_only:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        # Write atomically using uncompressed .npz (~5x faster write than zlib deflate; ~75 KB/clip)
-        tmp_npz = cache_path.with_name(cache_path.stem + ".tmp.npz")
-        np.savez(tmp_npz, **arrays)
-        tmp_npz.replace(cache_path)
-        saved_cache = cache_path
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tmp_npz = cache_path.with_name(cache_path.stem + ".tmp.npz")
+    np.savez(tmp_npz, **arrays)
+    tmp_npz.replace(cache_path)
 
     seq = arrays["seq"]
     rec = ClipRecord(
@@ -481,9 +429,8 @@ def _load_or_extract_clip(
         seq_end=int(seq[-1]),
         has_sei=True,
         status="ok",
-        cache_path=saved_cache,
+        cache_path=cache_path,
         arrays=arrays,
-        sync_only=is_sync_only,
     )
     return rec, None, False
 
@@ -506,7 +453,7 @@ def _estimate_pair_shift(a: Dict[str, np.ndarray], b: Dict[str, np.ndarray], max
     b_v_s = b["speed_mps"][b_order]
     b_ax_s = b["ax"][b_order]
 
-    # Restrict `a` to the dense seq range of `b` (handles both full clips and ~12s sync windows cleanly)
+    # Score only the overlapping counter range.
     if len(b_seq_s) > 10:
         b_lo = int(b_seq_s[2]) - max_shift
         b_hi = int(b_seq_s[-3]) + max_shift
@@ -608,7 +555,7 @@ def _pts_offset_for_shift(a: Dict[str, np.ndarray], b: Dict[str, np.ndarray], se
 
 
 def _pair_sig(ref: ClipRecord, other: ClipRecord) -> str:
-    return f"{ref.relpath}|{ref.size}|{ref.mtime_ns}|{other.relpath}|{other.size}|{other.mtime_ns}"
+    return f"full-v1|{ref.relpath}|{ref.size}|{ref.mtime_ns}|{other.relpath}|{other.size}|{other.mtime_ns}"
 
 
 def _compute_camera_sync_cached(
@@ -659,7 +606,7 @@ def _compute_camera_sync_cached(
                     p_arr = _ensure_arrays(p_rec)
                 c_arr = _ensure_arrays(rec)
                 est = _estimate_pair_shift(p_arr, c_arr) if (p_arr is not None and c_arr is not None) else None
-            computed_est[pkey] = [int(est[0]), round(float(est[1]), 6), round(float(est[2]), 6)] if est is not None else None
+            computed_est[pkey] = [int(est[0]), float(est[1]), float(est[2])] if est is not None else None
             if est is not None:
                 votes[cam].append(est)
                 if est[1] >= 0.70:
@@ -750,14 +697,6 @@ def _compute_camera_sync_cached(
     return primary_cam, camera_sync, per_stamp_offsets, new_pair_cache
 
 
-def compute_camera_sync(
-    clips: List[ClipRecord],
-) -> Tuple[str, Dict[str, Dict[str, object]], Dict[str, Dict[str, float]]]:
-    """Discover primary camera, session-wide per-camera seq_offset, and exact per-stamp cam_offsets_s."""
-    primary_cam, camera_sync, per_stamp_offsets, _ = _compute_camera_sync_cached(clips, prev_pair_cache=None)
-    return primary_cam, camera_sync, per_stamp_offsets
-
-
 def _valid_gps_mask(arr: Dict[str, np.ndarray]) -> np.ndarray:
     lat = arr["lat"]
     lon = arr["lon"]
@@ -792,6 +731,24 @@ def _cadence_hz(data: Dict[str, np.ndarray]) -> Optional[float]:
         return None
     hz = dseq / dt
     return hz if 10.0 <= hz <= 120.0 else None
+
+
+def _sample_clock(pts_s: np.ndarray, seq: np.ndarray, clip_idx: np.ndarray) -> np.ndarray:
+    """Use the exposure counter only if each piece validates a fixed cadence.
+
+    Presentation timestamps have encoder jitter. A sequence skip is real
+    missing time and is retained. Variable-rate sources keep their PTS clock.
+    """
+    if len(seq)<16 or np.any(np.diff(seq)<=0) or np.any(np.diff(pts_s)<=0):
+        return pts_s
+    hz = round((seq[-1]-seq[0])/(pts_s[-1]-pts_s[0]))
+    if not 10<=hz<=120:
+        return pts_s
+    clock = pts_s[0]+(seq-seq[0])/hz
+    for block in np.split(pts_s-clock,np.flatnonzero(np.diff(clip_idx))+1):
+        if np.ptp(block)>1./hz:
+            return pts_s
+    return clock
 
 
 def _join_gap_s(a: StreamPiece, b: StreamPiece) -> Optional[Tuple[float, int]]:
@@ -851,7 +808,7 @@ def build_streams(
         views = by_stamp[stamp]
         ref_cam = primary_cam if primary_cam in views else min(views.keys(), key=_camera_rank)
         rec = views[ref_cam]
-        arr = _ensure_arrays(rec, full_required=True)
+        arr = _ensure_arrays(rec)
         if arr is None:
             continue
         good = _valid_gps_mask(arr)
@@ -907,6 +864,10 @@ def build_streams(
         seq = np.concatenate([p.data["seq"] for p in chain]).astype(np.int64)
         clip_idx = np.repeat(np.arange(len(chain), dtype=np.int32), [len(p.data["t_s"]) for p in chain])
         clip_pts_s = np.concatenate([p.data["t_s"] for p in chain])
+        t_s = _sample_clock(t_s,seq,clip_idx)
+        for join,i in zip(jgaps,np.flatnonzero(np.diff(clip_idx))):
+            join["stream_t"] = .5*float(t_s[i]+t_s[i+1])
+            join["gap_s"] = round(float(t_s[i+1]-t_s[i]),6)
         lat = np.concatenate([p.data["lat"] for p in chain])
         lon = np.concatenate([p.data["lon"] for p in chain])
         raw_east = (lon - origin_lon) * kx
@@ -959,7 +920,7 @@ def ingest_event(
     event_dir: Path,
     progress_cb: Optional[Callable[[str, float, str], None]] = None,
 ) -> Tuple[dict, List[ChainedStream]]:
-    """Two-Pass Primary-First Fast Ingest: discover, cache SEI, sync cameras, chain streams."""
+    """Prepare an index and streams. Publish the index with the run manifest after detection."""
     event_dir = Path(event_dir).resolve()
     out_dir = event_dir / "processed" / "raceapp"
     cache_dir = out_dir / "cache"
@@ -993,7 +954,6 @@ def ingest_event(
             "clips": [],
             "issues": issues + [{"relpath": "raw/", "code": "no_clips", "message": "No TeslaCam MP4 clips found in raw/"}],
         }
-        atomic_write_json(index_path, index_obj)
         return index_obj, []
 
     # Group clips chronologically by timestamp to run Two-Pass Primary-First Smart Ingest
@@ -1033,7 +993,7 @@ def ingest_event(
     parked_skipped = 0
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futs1 = [pool.submit(_load_or_extract_clip, it, prev_clips, cache_dir, True, None) for it in pass1_items]
+        futs1 = [pool.submit(_load_or_extract_clip, it, prev_clips, cache_dir) for it in pass1_items]
         for idx_i, fut in enumerate(futs1, 1):
             rec, iss, was_hit = fut.result()
             records.append(rec)
@@ -1050,7 +1010,6 @@ def ingest_event(
         moving_stamps: set = set()
         fallback_stamps: set = set()
         dyn_scores: List[Tuple[float, str]] = []
-        sync_center_by_stamp: Dict[str, float] = {}
         for st in stamps_sorted:
             rec = pass1_by_stamp[st]
             if rec.status == "ok" and rec.arrays is not None:
@@ -1060,8 +1019,7 @@ def ingest_event(
                     moving_stamps.add(st)
                 sw_std = float(np.std(rec.arrays["steer_deg"])) if len(spd) else 0.0
                 dyn_scores.append((max_v + 0.05 * sw_std, st))
-                sync_center_by_stamp[st] = _best_sync_window_center_t(rec.arrays)
-            elif rec.status in ("corrupt", "encrypted_ttv"):
+            elif rec.status in ("corrupt", "encrypted_ttv", "no_sei"):
                 fallback_stamps.add(st)
 
         active_stamps: set = set(moving_stamps)
@@ -1082,10 +1040,12 @@ def ingest_event(
                     break
 
         # Pass 2: extract non-primary cameras ONLY on active/fallback timestamps; skip parked non-primary cleanly.
-        # When primary succeeded on a timestamp, use fast ~12s peak-activity sync-window extraction (~6x faster!).
-        pass2_tasks: List[Tuple[Tuple[Path, str, str, float, str, int, int, bool], bool, Optional[float]]] = []
+        # Full active-clip counters are also consumed by optical flow and
+        # the renderer. A truncated sync pass gave different offsets when
+        # an older full cache was present, and forced a second SEI scan.
+        pass2_tasks = []
         for st in stamps_sorted:
-            p1_rec = pass1_by_stamp[st]
+            pass1_by_stamp[st]
             is_active = (st in active_stamps) or (st in fallback_stamps)
             for it in pass2_candidates_by_stamp[st]:
                 p, rel, stamp_str, epoch, cam, size, mtime_ns, is_ttv = it
@@ -1097,7 +1057,7 @@ def ingest_event(
                             seq_start=-1, seq_end=-1, has_sei=False, status="encrypted_ttv",
                         )
                     )
-                    issues.append({"relpath": rel, "code": "encrypted_ttv", "message": "Encrypted Tesla TTV clip — decrypt before upload"})
+                    issues.append({"relpath": rel, "code": "encrypted_ttv", "message": "Encrypted Tesla clip. Decrypt it before you upload it."})
                     continue
                 if not is_active:
                     parked_skipped += 1
@@ -1110,18 +1070,7 @@ def ingest_event(
                     )
                     continue
 
-                # Warm fast path: if pair sync is already cached with matching file sig, skip loading/scanning!
-                can_lazy = False
-                sync_t: Optional[float] = None
-                if st not in fallback_stamps and p1_rec.status == "ok":
-                    sync_t = sync_center_by_stamp.get(st)
-                    if p1_rec.camera == provisional_primary:
-                        pkey = f"{st}|{cam}"
-                        cached_p = prev_pair_cache.get(pkey)
-                        expected_sig = f"{p1_rec.relpath}|{p1_rec.size}|{p1_rec.mtime_ns}|{rel}|{size}|{mtime_ns}"
-                        if isinstance(cached_p, dict) and cached_p.get("sig") == expected_sig and "est" in cached_p:
-                            can_lazy = True
-                pass2_tasks.append((it, not can_lazy, sync_t))
+                pass2_tasks.append(it)
 
         if progress_cb:
             progress_cb(
@@ -1132,8 +1081,8 @@ def ingest_event(
 
         if pass2_tasks:
             futs2 = [
-                pool.submit(_load_or_extract_clip, it, prev_clips, cache_dir, load_arr, sync_t)
-                for it, load_arr, sync_t in pass2_tasks
+                pool.submit(_load_or_extract_clip, it, prev_clips, cache_dir, False)
+                for it in pass2_tasks
             ]
             for idx_j, fut in enumerate(futs2, 1):
                 rec, iss, was_hit = fut.result()
@@ -1184,11 +1133,9 @@ def ingest_event(
                 "seq_end": r.seq_end,
                 "has_sei": r.has_sei,
                 "status": r.status,
-                **({"sync_only": True} if r.sync_only else {}),
             }
             for r in records
         ],
         "issues": issues,
     }
-    atomic_write_json(index_path, index_obj)
     return index_obj, streams

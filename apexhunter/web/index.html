@@ -6,13 +6,13 @@
   <title>Apex Hunter · Tesla Autocross Telemetry &amp; Coaching</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body class="theme-light view-cockpit">
+<body class="theme-light view-next">
   <!-- Top Pit-Wall Command Bar -->
   <header class="topbar">
     <div class="topbar-left">
-      <div class="brand" title="Apex Hunter Tesla Autocross Telemetry">
+      <div class="brand" title="Apex Hunter">
         <span class="brand-dot"></span>
-        <span class="brand-name">APEX HUNTER</span>
+        <span class="brand-name">Apex Hunter</span>
         <span class="brand-sub">AUTOCROSS</span>
       </div>
       <div class="control-group">
@@ -42,7 +42,8 @@
 
     <div class="topbar-right">
       <nav class="view-tabs" aria-label="Workspace view">
-        <button class="tab-btn active" data-view="cockpit">Cockpit</button>
+        <button class="tab-btn active" data-view="next">Next run</button>
+        <button class="tab-btn" data-view="cockpit">Cockpit</button>
         <button class="tab-btn" data-view="map">Map</button>
         <button class="tab-btn" data-view="telemetry">Telemetry</button>
         <button class="tab-btn" data-view="video">Video</button>
@@ -72,9 +73,8 @@
   <!-- Empty / Unprocessed State Banner -->
   <section id="emptyState" class="empty-state" hidden>
     <div class="empty-card">
-      <div class="empty-badge">RACE-DAY READY</div>
-      <h1 id="emptyTitle">Welcome to Apex Hunter</h1>
-      <p id="emptyDesc">Drop your decrypted TeslaCam MP4s or ZIPs to automatically extract SEI telemetry, fix GPS jumps, map cones, measure car-to-cone clearance, and generate segment coaching.</p>
+      <h1 id="emptyTitle"></h1>
+      <p id="emptyDesc"></p>
       <div class="empty-actions">
         <button id="btnEmptyProcess" class="btn btn-primary">Process Event Now</button>
         <button id="btnEmptyUpload" class="btn btn-secondary">Upload TeslaCam Clips</button>
@@ -86,15 +86,18 @@
       </div>
       <label class="micro-check" style="margin-top:8px;justify-content:center">
         <input id="chkEmptyAutoProcess" type="checkbox" checked>
-        Auto-process immediately after upload (4-stage Cone-SLAM pipeline)
+        Process the files right after the upload
       </label>
     </div>
   </section>
 
   <!-- Main Workspace -->
   <main id="workspace" class="workspace" hidden>
-    <!-- Hero KPI & Top Coaching Strip -->
-    <section class="kpi-strip" aria-label="Run summary and top coaching fix">
+    <!-- Next run brief -->
+    <div id="panelNext" class="next-run"></div>
+
+    <!-- Run summary strip -->
+    <section class="kpi-strip" aria-label="Run summary">
       <div class="kpi-card">
         <div class="kpi-label">RUN A TIME <span id="kpiRunABadges" class="inline-badges"></span></div>
         <div class="kpi-value mono" id="kpiRunATime">—</div>
@@ -110,19 +113,11 @@
         <div class="kpi-value mono" id="kpiGrip">—</div>
         <div class="kpi-sub mono" id="kpiGripSub">—</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">TIGHTEST CONE ROOM</div>
-        <div class="kpi-value mono" id="kpiClearance">—</div>
-        <div class="kpi-sub mono" id="kpiClearanceSub">—</div>
-      </div>
-      <div class="kpi-card kpi-coach">
-        <div class="kpi-label">TOP FIX FOR NEXT HEAT</div>
-        <div class="kpi-coach-headline" id="kpiTopFixHeadline">Select two runs to see ranked time-gain fixes</div>
-        <div class="kpi-coach-row">
-          <span class="kpi-sub" id="kpiTopFixDetail">—</span>
-          <button id="btnJumpTopFix" class="btn btn-accent-soft btn-xs" hidden>Inspect &amp; Replay →</button>
-        </div>
-      </div>
+      <button type="button" class="kpi-card" id="kpiClearanceCard" title="Move the cursor to this cone">
+        <span class="kpi-label">TIGHTEST CONE ROOM</span>
+        <span class="kpi-value mono" id="kpiClearance">—</span>
+        <span class="kpi-sub mono" id="kpiClearanceSub">—</span>
+      </button>
     </section>
 
     <!-- Main Analysis Grid -->
@@ -149,7 +144,7 @@
               <option value="follow">Follow Car</option>
             </select>
             <select id="compareSyncSelect" class="select select-xs" title="Choose Ghost Race sync gate or Same Meter line mode">
-              <option value="start" selected>Ghost · Start (0 m)</option>
+              <option value="start" selected>Ghost · Start</option>
               <option value="segment">Ghost · Active Segment</option>
               <option value="distance">Same Meter (Line)</option>
             </select>
@@ -178,7 +173,6 @@
         <div class="canvas-wrap map-wrap">
           <canvas id="mapCanvas"></canvas>
           <div id="mapLegend" class="map-legend"></div>
-          <div id="mapRoomHud" class="map-room-hud mono" hidden></div>
           <!-- Cone Evidence Popover -->
           <div id="conePopover" class="cone-popover" hidden>
             <div class="popover-head">
@@ -228,7 +222,7 @@
         <div id="videoStage" class="video-stage layout-single">
           <div id="videoTiles" class="video-tiles"></div>
           <canvas id="videoHudCanvas" class="video-hud-canvas"></canvas>
-          <div id="videoEmptyOverlay" class="video-empty" hidden></div>
+          <div id="videoEmptyOverlay" class="video-empty" hidden>No local TeslaCam MP4 linked for this run.</div>
         </div>
 
         <div class="video-transport">
@@ -256,7 +250,7 @@
             <div class="sync-group">
               <label id="compareSyncWrap" class="micro-check" hidden>
                 <select id="compareSyncMode" class="select select-xs" title="Video A vs B Ghost Race sync gate">
-                  <option value="start" selected>Ghost · Start (0 m)</option>
+                  <option value="start" selected>Ghost · Start</option>
                   <option value="segment">Ghost · Active Segment</option>
                   <option value="distance">Same Meter (Line)</option>
                 </select>
@@ -374,11 +368,11 @@
             <button id="btnNewEvent" class="btn btn-xs btn-accent-soft">+ New Event</button>
           </div>
 
-          <div id="newEventRow" class="inline-form" hidden>
-            <input id="newEventName" type="text" class="input" placeholder="e.g. Indy SCCA Event 2 (2026-11-22)">
+          <form id="newEventRow" class="inline-form" hidden>
+            <input id="newEventName" type="text" class="input" placeholder="e.g. Autumn Event 2">
             <button id="btnCreateEventConfirm" class="btn btn-xs btn-primary">Create</button>
-            <button id="btnCreateEventCancel" class="btn btn-xs btn-ghost">Cancel</button>
-          </div>
+            <button id="btnCreateEventCancel" type="button" class="btn btn-xs btn-ghost">Cancel</button>
+          </form>
 
           <div id="paddockDropZone" class="drop-zone">
             <div class="drop-icon">⬆</div>
@@ -387,7 +381,7 @@
             <div class="drop-buttons">
               <label class="btn btn-secondary btn-sm">
                 Choose Files
-                <input id="fileInputFiles" type="file" multiple accept=".mp4,.zip,.json,.csv" hidden>
+                <input id="fileInputFiles" type="file" multiple accept=".mp4,.zip" hidden>
               </label>
               <label class="btn btn-ghost btn-sm">
                 Choose Folder
@@ -417,7 +411,7 @@
           <div class="panel-head tight">
             <div>
               <h2>Run Matrix &amp; Official Times</h2>
-              <p class="panel-subtitle">Click any official time, cone penalty (+2s), DNF, or note to edit inline — rankings &amp; optimal lap update immediately.</p>
+              <p class="panel-subtitle">Click any official time, cone penalty (+2s), DNF, exclusion or note to edit it. The ranking and the Next run tab update at once. The segments, the coaching and the optimal lap follow a few seconds later.</p>
             </div>
             <div class="panel-tools">
               <label class="micro-check"><input id="chkShowWarmups" type="checkbox"> Show warm-ups / partials</label>
@@ -431,10 +425,11 @@
                   <th>Run</th>
                   <th>Status</th>
                   <th>Clock</th>
-                  <th>Telemetry (s)</th>
+                  <th>Recorded time · rank</th>
                   <th>Official (s)</th>
                   <th>Cones (+2s)</th>
                   <th>DNF</th>
+                  <th>Exclude</th>
                   <th>Adj. Time</th>
                   <th>Peak Speed</th>
                   <th>Peak Lat G</th>
@@ -448,20 +443,50 @@
           </div>
         </div>
 
+        <section class="paddock-card paddock-review-card" id="evidenceCard" hidden>
+          <div class="panel-head tight">
+            <div>
+              <h2>Timing &amp; cone review</h2>
+              <p class="panel-subtitle" id="evidenceSummary"></p>
+            </div>
+            <div id="passLinks" class="panel-tools"></div>
+          </div>
+          <div id="passReview" hidden>
+            <div class="form-row-between">
+              <strong id="passCaption"></strong>
+              <button type="button" class="btn btn-xs btn-ghost" id="passClose">Close clip</button>
+            </div>
+            <video id="passPlayer" controls muted playsinline preload="none"></video>
+          </div>
+          <details>
+            <summary>Review each run</summary>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Run</th><th>Start</th><th>Finish</th><th>Coverage</th><th>Longest gap</th>
+                    <th title="Median disagreement of front and rear sideslip estimates">Camera difference</th>
+                    <th>Rear checks</th><th>Not compared</th></tr>
+                </thead>
+                <tbody id="evidenceRows"></tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+
         <!-- Session Health: Tire Grip, Front Bite & EV Power Trends -->
         <div class="paddock-card paddock-trends-card">
           <div class="panel-head tight">
             <div>
               <div class="panel-title-wrap">
-                <h2>Session Health · Tire Grip, Front Bite &amp; EV Power</h2>
+                <h2>Session trends · Load, steering &amp; power</h2>
                 <span id="trendsPeakBadge" class="pill pill-gain mono" hidden></span>
               </div>
-              <p id="trendsHeatSummary" class="panel-subtitle">Track tire warm-up, late-heat fade, front bite &amp; straight-line EV power across heats. Click any run dot to load as Run A.</p>
+              <p id="trendsHeatSummary" class="panel-subtitle">Select a run to inspect its measured loads and estimated power.</p>
             </div>
             <div id="trendsSeriesToggles" class="panel-tools">
-              <button type="button" class="btn btn-toggle btn-xs trend-toggle active" data-series="grip" style="--series-col:var(--gain)">Grip Index</button>
-              <button type="button" class="btn btn-toggle btn-xs trend-toggle active" data-series="bite" style="--series-col:var(--run-b)">Front Bite / Push</button>
-              <button type="button" class="btn btn-toggle btn-xs trend-toggle active" data-series="power" id="btnTrendPower" style="--series-col:var(--run-a)">EV Power (&gt;45 mph)</button>
+              <button type="button" class="btn btn-toggle btn-xs trend-toggle active" data-series="grip" style="--series-col:var(--gain)">Load index</button>
+              <button type="button" class="btn btn-toggle btn-xs trend-toggle active" data-series="bite" style="--series-col:var(--run-b)">Steering response</button>
+              <button type="button" class="btn btn-toggle btn-xs trend-toggle active" data-series="power" id="btnTrendPower" style="--series-col:var(--run-a)">Est. power (45–59 mph)</button>
               <button type="button" class="btn btn-toggle btn-xs trend-toggle" data-series="lap" style="--series-col:var(--optimal)">Lap Time</button>
             </div>
           </div>
@@ -534,7 +559,7 @@
           </label>
 
           <label id="vidExpCompareWrap" class="form-field" hidden>
-            <span class="form-label">Compare Run (B)</span>
+            <span class="form-label" id="vidExpCompareLabel">Compare Run (B)</span>
             <select id="vidExpRunB" class="select"></select>
           </label>
           <label id="vidExpSyncWrap" class="form-field" hidden>
@@ -561,8 +586,10 @@
                 <option value="metric">KM/H · m</option>
               </select>
               <select id="vidExpFps" class="select">
-                <option value="36" selected>36 fps</option>
+                <option value="" selected>Default fps</option>
+                <option value="36">36 fps</option>
                 <option value="30">30 fps</option>
+                <option value="24">24 fps</option>
               </select>
             </div>
           </label>
@@ -580,10 +607,12 @@
         <div class="form-row-between">
           <label class="micro-check">
             <input id="vidExpMaps" type="checkbox" checked>
-            Include Full-Course Cone Map &amp; Top-Right Zoom Tracking Map Overlays
+            Include course map overlays
           </label>
           <span id="vidExpSyncHint" class="micro-mono mono" hidden></span>
         </div>
+
+        <div id="vidExpReview" aria-live="polite" hidden></div>
 
         <!-- Render Action + Live Progress -->
         <div class="vid-exp-actions">
@@ -612,7 +641,8 @@
         <!-- Previously Rendered Clips List -->
         <div class="form-section" style="margin-top:10px">
           <div class="form-row-between" style="margin-bottom:5px">
-            <span class="form-label">Previously Rendered MP4s</span>
+            <span class="form-label">Event exports</span>
+            <a id="btnOpenLibrary" class="btn btn-xs btn-accent-soft" target="_blank" rel="noopener" hidden>Open library ↗</a>
             <button id="btnRefreshExports" class="btn btn-xs btn-ghost">↻ Refresh</button>
           </div>
           <div id="vidExpHistory" class="vid-exp-history mono">Loading…</div>
@@ -630,13 +660,13 @@
       </div>
       <div class="shortcuts-grid mono">
         <div><kbd>Space</kbd></div><div>Play / Pause synced multi-cam video</div>
-        <div><kbd>←</kbd> / <kbd>→</kbd></div><div>Step −1 / +1 native frame (or 1m distance)</div>
-        <div><kbd>Shift + ←/→</kbd></div><div>Jump ±10 meters along course</div>
+        <div><kbd>←</kbd> / <kbd>→</kbd></div><div>Step −1 / +1 native frame (or 1 m of distance)</div>
+        <div><kbd>Shift + ←/→</kbd></div><div>Jump 10 m (33 ft) along the course</div>
         <div><kbd>C</kbd></div><div>Instant blink-toggle Run A ↔ Run B video</div>
-        <div><kbd>Esc</kbd></div><div>Reset segment focus to full course</div>
+        <div><kbd>Esc</kbd></div><div>Close a dialog, or show the full course again</div>
         <div><kbd>T</kbd></div><div>Toggle Dark Pit-Wall ↔ High-Contrast Daylight Sun</div>
         <div><kbd>U</kbd></div><div>Toggle Imperial (mph/ft) ↔ Metric (km/h/m)</div>
-        <div><kbd>1–5</kbd></div><div>Switch views (Cockpit / Map / Telemetry / Video / Paddock)</div>
+        <div><kbd>1 to 6</kbd></div><div>Switch views (Next run / Cockpit / Map / Telemetry / Video / Paddock)</div>
       </div>
     </div>
   </div>

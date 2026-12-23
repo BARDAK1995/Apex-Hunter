@@ -1,36 +1,33 @@
 /**
- * Segments Waterfall, Theoretical Optimal Lap, Line-Choice & Cone-Room Deep-Dive,
- * Actionable Coaching Queue & Braking Zones Table.
+ * Sections panel. It holds the section times, the optimal lap, the inspector,
+ * the heat playbook, Run A's advice and the braking zones.
  */
 import {
   bus,
+  esc,
   fmtDist,
   fmtMph,
   fmtNum,
   fmtRoom,
   fmtSigned,
+  fmtSignedDist,
   getActiveSegment,
   getRunA,
   getRunB,
   getRunSummary,
   getSegments,
+  inDoubt,
   localizeText,
   OPTIMAL_ID,
+  runLabel,
   setCursorDist,
   setRuns,
   setSegment,
-  setSyncOption,
   speedUnit,
+  splitIssue,
   state,
 } from "./store.js";
-
-function esc(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+import { ghostRace, replaySegment } from "./video_deck.js";
 
 function subtypeIcon(sub) {
   const s = String(sub || "").toLowerCase();
@@ -51,11 +48,14 @@ function renderOptimalBanner() {
   }
   const purple = opt.purple_time_s ?? opt.time_s;
   const best = opt.best_clean_time_s;
+  const bestName = inDoubt(getRunSummary(opt.best_clean_run_id)) ? "Fastest run" : "Best clean run";
   const gain = Number.isFinite(opt.potential_gain_s) ? opt.potential_gain_s : (Number.isFinite(best) ? best - purple : null);
+  const sources = new Set(opt.by_segment.map((s) => s.run_id)).size;
+  const mismatched = opt.by_segment.filter((s) => s.boundary_tradeoff_flag).length;
   el.hidden = false;
   el.innerHTML = `
-    <span><b class="val-opt">Purple Optimal: ${purple.toFixed(3)} s</b>${Number.isFinite(best) ? ` · Best Clean: ${best.toFixed(3)} s` : ""}</span>
-    ${Number.isFinite(gain) && gain > 0.005 ? `<span class="pill pill-opt">−${gain.toFixed(3)} s recoverable</span>` : ""}
+    <span><b class="val-opt">Optimal ${purple.toFixed(3)} s</b>${Number.isFinite(best) ? ` · ${bestName} ${best.toFixed(3)} s` : ""}${Number.isFinite(gain) && gain > 0.005 ? ` · ${gain.toFixed(3)} s apart` : ""}</span>
+    <span>It joins the best segments of ${sources} ${sources === 1 ? "run" : "runs"}. In ${mismatched} of ${opt.by_segment.length} segments the exit speed does not fit the next segment.</span>
   `;
 }
 
@@ -79,17 +79,18 @@ function renderWaterfall() {
   const rows = segs.map((seg, idx) => {
     const mA = runA?.segmentMap?.get(String(seg.id));
     const mB = runB?.segmentMap?.get(String(seg.id));
-    const tA = mA?.split_s;
-    const tB = mB?.split_s;
-    const delta = Number.isFinite(tA) && Number.isFinite(tB) ? tA - tB : null;
+    const issueA = runA && splitIssue(runA, seg.id);
+    const issueB = runB && splitIssue(runB, seg.id);
+    const issue = issueA || (issueB && `Run B: ${issueB}`);
+    const delta = runA && runB && !issue ? mA.split_s - mB.split_s : null;
     const isPurple = seg.purple_run_id && String(seg.purple_run_id) === String(state.runAId);
-    return { seg, idx, mA, mB, tA, tB, delta, isPurple };
+    return { seg, idx, tA: issueA ? null : mA?.split_s, delta, issue, isPurple };
   });
 
   const maxAbs = Math.max(0.08, ...rows.map((r) => (Number.isFinite(r.delta) ? Math.abs(r.delta) : 0)));
 
   container.innerHTML = rows
-    .map(({ seg, idx, tA, delta, isPurple }) => {
+    .map(({ seg, idx, tA, delta, issue, isPurple }) => {
       const selected = String(activeId) === String(seg.id);
       const pct = Number.isFinite(delta) ? Math.min(48, (Math.abs(delta) / maxAbs) * 48) : 0;
       const barLeft = Number.isFinite(delta) ? (delta < 0 ? 50 - pct : 50) : 50;
@@ -102,9 +103,11 @@ function renderWaterfall() {
             <div class="wf-name">${subtypeIcon(subLabel)} S${idx + 1} · ${esc(seg.name)} ${isPurple ? '<span class="purple-dot" title="Purple best split"></span>' : ""}</div>
             <div class="wf-meta mono"><span>${fmtDist(seg.start_m)}–${fmtDist(seg.end_m)}</span><span>${esc(subLabel)}</span></div>
           </div>
-          <div class="wf-split mono">${fmtNum(tA, 2)}s</div>
-          <div class="wf-track">${Number.isFinite(delta) ? `<span class="wf-bar" style="left:${barLeft.toFixed(1)}%;width:${Math.max(1.5, pct).toFixed(1)}%;background:${barCol}"></span>` : ""}</div>
-          <div class="wf-delta mono ${deltaCls}">${fmtSigned(delta, 2, "s")}</div>
+          <div class="wf-split mono">${Number.isFinite(tA) ? `${tA.toFixed(2)}s` : "—"}</div>
+          ${issue
+            ? `<div class="wf-issue"><b>Not comparable</b><br>${esc(issue)}</div>`
+            : `<div class="wf-track">${Number.isFinite(delta) ? `<span class="wf-bar" style="left:${barLeft.toFixed(1)}%;width:${Math.max(1.5, pct).toFixed(1)}%;background:${barCol}"></span>` : ""}</div>
+          <div class="wf-delta mono ${deltaCls}">${fmtSigned(delta, 2, "s")}</div>`}
         </button>
       `;
     })
@@ -133,11 +136,10 @@ function renderInspector() {
   if (!seg && segs.length && runA) {
     let worst = segs[0];
     let worstD = -Infinity;
-    for (const s of segs) {
-      const a = runA.segmentMap?.get(String(s.id))?.split_s;
-      const b = runB?.segmentMap?.get(String(s.id))?.split_s;
-      if (Number.isFinite(a) && Number.isFinite(b) && a - b > worstD) {
-        worstD = a - b;
+    for (const s of runB ? segs : []) {
+      const lost = runA.segmentMap.get(String(s.id)).split_s - runB.segmentMap.get(String(s.id)).split_s;
+      if (!splitIssue(runA, s.id) && !splitIssue(runB, s.id) && lost > worstD) {
+        worstD = lost;
         worst = s;
       }
     }
@@ -153,14 +155,17 @@ function renderInspector() {
   const mB = runB?.segmentMap?.get(String(seg.id)) || {};
   const u = speedUnit();
 
-  const dt = Number.isFinite(mA.split_s) && Number.isFinite(mB.split_s) ? mA.split_s - mB.split_s : null;
+  const issueA = splitIssue(runA, seg.id);
+  const issueB = runB && splitIssue(runB, seg.id);
+  const dt = runB && !issueA && !issueB ? mA.split_s - mB.split_s : null;
+  const splitText = (m, issue) => (issue ? `Not comparable. ${issue}` : `${fmtNum(m.split_s, 3)}s`);
   const dtCls = !Number.isFinite(dt) ? "" : dt <= 0 ? "val-gain" : "val-loss";
 
   const brakeDiffM = Number.isFinite(mA.brake_start_m) && Number.isFinite(mB.brake_start_m)
     ? mA.brake_start_m - mB.brake_start_m
     : null;
   const brakeNote = Number.isFinite(brakeDiffM)
-    ? (Math.abs(brakeDiffM) < 0.8 ? "Same brake pt" : brakeDiffM < 0 ? `${Math.abs(brakeDiffM).toFixed(1)}m earlier` : `${brakeDiffM.toFixed(1)}m later`)
+    ? (Math.abs(brakeDiffM) < 0.8 ? "Same brake pt" : brakeDiffM < 0 ? `${fmtDist(Math.abs(brakeDiffM), 1)} earlier` : `${fmtDist(brakeDiffM, 1)} later`)
     : (Number.isFinite(mA.brake_start_m) ? `@ ${fmtDist(mA.brake_start_m)}` : "No heavy brake");
 
   const susG = Math.max(mA.sustained_08s_left_g ?? 0, mA.sustained_08s_right_g ?? 0);
@@ -170,25 +175,23 @@ function renderInspector() {
   const roomB = mB.apex_inside_room_m ?? mB.min_clearance_m;
   const roomCls = Number.isFinite(roomA) && roomA < 0.30 ? "val-loss" : Number.isFinite(roomA) && roomA < 0.70 ? "val-warn" : "val-gain";
 
-  // Path vs Speed decomposition
-  const hasDecomp = Number.isFinite(mA.dt_from_speed_s) && Number.isFinite(mA.dt_from_distance_s);
-  const lineSummary = localizeText(mA.line_summary || seg.line_comparison?.summary || "");
+  // The analysis states both parts of the difference and the line summary against its own best run.
+  const bestId = state.bundle.theoretical_optimal?.best_clean_run_id;
+  const hasDecomp = Number.isFinite(dt) && state.runBId === bestId && Number.isFinite(mA.dt_from_speed_s);
+  const lineNote = mA.line_summary && state.runAId !== bestId
+    ? { label: `Line against ${runLabel(bestId)}`, text: mA.line_summary }
+    : { label: "Line across the runs", text: seg.line_comparison?.summary };
 
-  // Segment-level coaching bullets
-  const segCoach = Array.isArray(mA.coaching) ? mA.coaching : [];
-  const globalCoachForSeg = (state.bundle?.coaching_summary || []).filter(
-    (c) => String(c.segment_id) === String(seg.id) && (!c.run_id || String(c.run_id) === String(state.runAId))
-  );
-  const bullets = segCoach.length ? segCoach : globalCoachForSeg;
+  const bullets = mA.coaching || [];
 
   el.innerHTML = `
     <div class="seg-insp-header">
       <div>
         <h3 class="seg-insp-title">${esc(seg.name)} <span class="pill mono">${fmtDist(seg.start_m)}–${fmtDist(seg.end_m)}</span></h3>
-        <div class="micro-mono mono">${esc(sumA?.label || "Run A")} (${fmtNum(mA.split_s, 3)}s) vs ${esc(sumB?.label || "Run B")} (${fmtNum(mB.split_s, 3)}s) · <b class="${dtCls}">${fmtSigned(dt, 3, "s")}</b></div>
+        <div class="micro-mono mono">${esc(sumA?.label || "Run A")} (${esc(splitText(mA, issueA))})${runB ? ` vs ${esc(sumB.label)} (${esc(splitText(mB, issueB))})` : ""}${Number.isFinite(dt) ? ` · <b class="${dtCls}">${fmtSigned(dt, 3, "s")}</b>` : ""}</div>
       </div>
       <div class="panel-tools">
-        <button class="btn btn-xs btn-primary" data-jump-m="${seg.start_m}">▶ Replay Entry</button>
+        <button class="btn btn-xs btn-primary" id="btnReplaySegment">▶ Replay</button>
         <button class="btn btn-xs btn-secondary" data-jump-m="${seg.apex_m ?? (seg.start_m + seg.end_m) / 2}">Apex</button>
         <button class="btn btn-xs btn-ghost" data-jump-m="${seg.end_m}">Exit</button>
       </div>
@@ -210,20 +213,20 @@ function renderInspector() {
       <div class="metric-box">
         <div class="metric-box-label">Grip &amp; Sustained 0.8s G</div>
         <div class="metric-box-val">${susG > 0 ? fmtNum(susG, 2) + "g" : fmtNum(mA.peak_lat_g, 2) + "g"} <span class="val-b">${susGB > 0 ? "/ " + fmtNum(susGB, 2) + "g" : ""}</span></div>
-        <div class="metric-box-sub">Util ${fmtNum(mA.traction_util_pct, 0)}% · Peak ${fmtNum(mA.peak_combined_g, 2)}g · Push ${fmtSigned(mA.understeer_p90_deg, 0, "°")}</div>
+        <div class="metric-box-sub">Util ${fmtNum(mA.traction_util_pct, 0)}% · Peak ${fmtNum(mA.peak_combined_g, 2)}g · Steering excess ${fmtSigned(mA.understeer_p90_deg, 0, "°")}</div>
       </div>
 
       <div class="metric-box">
         <div class="metric-box-label">Cone Room &amp; Line</div>
         <div class="metric-box-val ${roomCls}">${fmtRoom(roomA)}${mA.near_hit ? " ⚠" : ""}</div>
-        <div class="metric-box-sub">B: ${fmtRoom(roomB)} · Apex offset ${fmtSigned(mA.apex_offset_m, 2, "m")}</div>
+        <div class="metric-box-sub">B: ${fmtRoom(roomB)} · Apex offset ${fmtSignedDist(mA.apex_offset_m)}</div>
       </div>
     </div>
 
     <div class="decomp-bar mono">
       <strong>Throttle &amp; Unwind:</strong> Full pedal ${fmtNum(mA.full_throttle_pct, 0)}% (B: ${fmtNum(mB.full_throttle_pct, 0)}%) · Coast ${fmtNum(mA.coast_s, 2)}s · Steer-exit ${fmtMph(mA.steering_exit_mph, 1)} ${u} (${fmtNum(mA.steering_unwind_delay_s, 2)}s unwind)
-      ${hasDecomp ? `<br><strong>Time Δ Split:</strong> <span class="${dtCls}">${fmtSigned(dt, 3, "s")}</span> = <b>${fmtSigned(mA.dt_from_speed_s, 3, "s")}</b> from pace + <b>${fmtSigned(mA.dt_from_distance_s, 3, "s")}</b> from path length (${fmtNum(mA.path_length_m, 1)}m vs ${fmtNum(mB.path_length_m, 1)}m)` : ""}
-      ${lineSummary ? `<br><strong>Line Tradeoff:</strong> ${esc(lineSummary)}` : ""}
+      ${Number.isFinite(dt) ? `<br><strong>Time difference:</strong> <span class="${dtCls}">${fmtSigned(dt, 3, "s")}</span>${hasDecomp ? ` = <b>${fmtSigned(mA.dt_from_speed_s, 3, "s")}</b> from speed + <b>${fmtSigned(mA.dt_from_distance_s, 3, "s")}</b> from distance (${fmtDist(mA.path_length_m, 1)} vs ${fmtDist(mB.path_length_m, 1)})` : ""}` : ""}
+      ${lineNote.text ? `<br><strong>${esc(lineNote.label)}:</strong> ${esc(localizeText(lineNote.text))}` : ""}
     </div>
 
     ${
@@ -244,33 +247,38 @@ function renderInspector() {
         : ""
     }
 
-    ${
-      bullets.length
-        ? bullets
-            .map((b) => {
-              const txt = typeof b === "string" ? { headline: b } : b;
-              const cat = String(txt.category || "pace").toLowerCase();
-              const gainStr = Number.isFinite(txt.potential_gain_s) ? `<span class="pill pill-gain">−${txt.potential_gain_s.toFixed(2)}s</span>` : "";
-              const focus = Number.isFinite(txt.focus_m) ? txt.focus_m : seg.start_m;
-              return `
-                <div class="coach-callout cat-${esc(cat)}">
-                  <div>
-                    <div class="coach-title">${esc(localizeText(txt.headline || txt.title || "Coaching cue"))} ${gainStr}</div>
-                    ${txt.detail ? `<div class="coach-body">${esc(localizeText(txt.detail))}</div>` : ""}
-                  </div>
-                  <button class="btn btn-xs btn-ghost" data-jump-m="${focus}">Jump →</button>
-                </div>
-              `;
-            })
-            .join("")
-        : `<div class="micro-mono">No major loss flagged in this segment — clean execution!</div>`
-    }
+    ${bullets.length ? bullets.map(coachItem).join("") : `<div class="micro-mono">No advice for this segment.</div>`}
   `;
 
+  el.querySelector("#btnReplaySegment").addEventListener("click", () => replaySegment(seg.id));
+  bindCoachItems(el);
   el.querySelectorAll("[data-jump-m]").forEach((btn) => {
     btn.addEventListener("click", () => {
       setSegment(seg.id, { jumpToEntry: false });
       setCursorDist(Number(btn.dataset.jumpM), "segment");
+    });
+  });
+}
+
+function coachItem(c) {
+  const gapStr = c.split_gap_s > 0.005 ? `<span class="pill">Split +${c.split_gap_s.toFixed(2)}s</span>` : "";
+  const against = c.compare_run_id ? `vs ${runLabel(c.compare_run_id)}` : "This run only";
+  return `
+    <div class="coach-callout cat-${esc(c.category)}">
+      <div>
+        <div class="coach-title">#${c.rank} · ${esc(localizeText(c.headline))} ${gapStr} <span class="pill">${esc(against)}</span></div>
+        <div class="coach-body">${esc(localizeText(c.detail))}</div>
+      </div>
+      <button class="btn btn-xs btn-accent-soft" data-coach-seg="${esc(c.segment_id)}" data-coach-m="${c.focus_m}">Inspect →</button>
+    </div>
+  `;
+}
+
+function bindCoachItems(el) {
+  el.querySelectorAll("[data-coach-m]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setSegment(btn.dataset.coachSeg, { jumpToEntry: false });
+      setCursorDist(Number(btn.dataset.coachM), "coaching");
     });
   });
 }
@@ -280,42 +288,12 @@ function renderCoachingList() {
   const badge = document.getElementById("coachCountBadge");
   if (!el) return;
 
-  const all = state.bundle?.coaching_summary || [];
-  // Prefer items for current Run A, fallback to all session items
-  const forRunA = all.filter((c) => !c.run_id || String(c.run_id) === String(state.runAId));
-  const list = forRunA.length ? forRunA : all;
+  const list = getRunA()?.coaching || [];
   if (badge) badge.textContent = String(list.length);
-
-  if (!list.length) {
-    el.innerHTML = `<div class="muted-placeholder">No coaching items generated yet.</div>`;
-    return;
-  }
-
-  el.innerHTML = list
-    .map((c, idx) => {
-      const cat = String(c.category || "pace").toLowerCase();
-      const gainStr = Number.isFinite(c.potential_gain_s)
-        ? `<span class="pill pill-gain">−${c.potential_gain_s.toFixed(2)} s</span>`
-        : "";
-      return `
-        <div class="coach-callout cat-${esc(cat)}">
-          <div>
-            <div class="coach-title">#${c.rank ?? idx + 1} · ${esc(localizeText(c.headline))} ${gainStr}</div>
-            <div class="coach-body">${esc(localizeText(c.detail || ""))}</div>
-          </div>
-          <button class="btn btn-xs btn-accent-soft" data-coach-seg="${esc(c.segment_id ?? "")}" data-coach-m="${c.focus_m ?? 0}">Inspect →</button>
-        </div>
-      `;
-    })
-    .join("");
-
-  el.querySelectorAll("[data-coach-m]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const sid = btn.dataset.coachSeg;
-      if (sid) setSegment(sid, { jumpToEntry: false });
-      setCursorDist(Number(btn.dataset.coachM) || 0, "coaching");
-    });
-  });
+  el.innerHTML = list.length
+    ? list.map(coachItem).join("")
+    : `<div class="muted-placeholder">${state.runAId ? `No advice for ${esc(runLabel(state.runAId))}.` : "No run selected."}</div>`;
+  bindCoachItems(el);
 }
 
 function renderBrakingZones() {
@@ -335,13 +313,13 @@ function renderBrakingZones() {
       <thead>
         <tr>
           <th>Zone</th>
-          <th>Start (m)</th>
+          <th>Start</th>
           <th>vs B Start</th>
-          <th>Dist (m)</th>
+          <th>Dist</th>
           <th>Entry → Min (${u})</th>
           <th>Peak Decel</th>
           <th>Type</th>
-          <th>Trail (m)</th>
+          <th>Trail</th>
         </tr>
       </thead>
       <tbody>
@@ -353,12 +331,12 @@ function renderBrakingZones() {
               <tr data-bz-m="${z.start_m ?? 0}" style="cursor:pointer">
                 <td><b>B${i + 1}</b> ${esc(z.segment_name || "")}</td>
                 <td class="mono">${fmtDist(z.start_m, 1)}</td>
-                <td class="mono">${Number.isFinite(diffM) ? fmtSigned(diffM, 1, "m") : "—"}</td>
-                <td class="mono">${fmtNum(z.braking_dist_m ?? (z.end_m - z.start_m), 1)}</td>
+                <td class="mono">${fmtSignedDist(diffM)}</td>
+                <td class="mono">${fmtDist(z.braking_dist_m ?? (z.end_m - z.start_m), 1)}</td>
                 <td class="mono">${fmtMph(z.entry_mph, 1)} → ${fmtMph(z.min_mph ?? z.release_mph, 1)}</td>
                 <td class="mono val-loss">${fmtNum(z.peak_brake_g ?? z.peak_decel_g, 2)}g</td>
                 <td><span class="pill ${z.type === "regen" ? "pill-warn" : "pill-loss"}">${esc(z.type || "brake")}</span></td>
-                <td class="mono">${fmtNum(z.trail_brake_dist_m, 1)}</td>
+                <td class="mono">${fmtDist(z.trail_brake_dist_m, 1)}</td>
               </tr>
             `;
           })
@@ -407,6 +385,7 @@ function renderHeatPlaybook() {
   }
 
   const u = speedUnit();
+  const runA = getRunA();
   const sumA = getRunSummary(state.runAId);
   const runALabel = sumA?.label || "Run A";
   const pd = sumA?.playbook_delta || null;
@@ -436,9 +415,11 @@ function renderHeatPlaybook() {
     .map((item) => {
       const rank = item.rank ?? 1;
       const rankLabel = rank === 1 ? "#1 HIGHEST STAKES" : `#${rank}`;
-      const swing = Number.isFinite(item.consequence_s) ? `±${item.consequence_s.toFixed(2)}s at stake` : "";
+      const swing = item.consequence_s > 0 ? `${item.consequence_s.toFixed(2)}s observed spread` : "Baseline";
       const pr = item.per_run?.[state.runAId] || null;
-      const tr = item.target_recipe || {};
+      const issue = runA && splitIssue(runA, item.segment_id);
+      const note = issue ? `Not comparable. ${issue}` : localizeText(pr?.status_note);
+      const tr = item.target_recipe;
 
       const vsBest = Number.isFinite(pr?.delta_vs_best_s)
         ? `<span class="${pr.delta_vs_best_s <= 0.01 ? "val-gain" : "val-loss"}">vs Best: <b>${fmtSigned(pr.delta_vs_best_s, 2, "s")}</b></span>`
@@ -447,7 +428,7 @@ function renderHeatPlaybook() {
         ? `<span class="${pr.delta_vs_prev_s <= 0 ? "val-gain" : "val-loss"}">vs Prev: <b>${fmtSigned(pr.delta_vs_prev_s, 2, "s")}</b></span>`
         : "";
       const targetSpd = Number.isFinite(tr.entry_mph) && Number.isFinite(tr.apex_mph) && Number.isFinite(tr.exit_mph)
-        ? `Target (${esc(tr.best_run_label || "Best")}): <b>${fmtMph(tr.entry_mph, 0)}→${fmtMph(tr.apex_mph, 0)}→${fmtMph(tr.exit_mph, 0)} ${u}</b>`
+        ? `Trace (${esc(tr.source_run_label || tr.best_run_label || "Best")}) · <b>${fmtMph(tr.entry_mph, 0)}→${fmtMph(tr.apex_mph, 0)}→${fmtMph(tr.exit_mph, 0)} ${u}</b>`
         : "";
       const mySpd = pr && Number.isFinite(pr.entry_mph) && Number.isFinite(pr.apex_mph) && Number.isFinite(pr.exit_mph)
         ? `${esc(runALabel)}: <b class="val-a">${fmtMph(pr.entry_mph, 0)}→${fmtMph(pr.apex_mph, 0)}→${fmtMph(pr.exit_mph, 0)} ${u}</b>`
@@ -465,7 +446,7 @@ function renderHeatPlaybook() {
             </div>
             <div class="panel-tools">
               ${swing ? `<span class="pill pill-warn mono">${swing}</span>` : ""}
-              <button class="btn btn-xs btn-primary" data-pb-ghost="${esc(item.segment_id)}" data-pb-start="${item.start_m ?? 0}" title="Pin Ghost Race sync gate to this corner entry &amp; inspect">Ghost Race Corner →</button>
+              <button class="btn btn-xs btn-primary" data-pb-ghost="${esc(item.segment_id)}" data-pb-run="${esc(tr.source_run_id)}" title="Start Run A and ${esc(tr.source_run_label)} together at this corner entry">Ghost Race Corner →</button>
             </div>
           </div>
           <div class="pb-prescription">${esc(localizeText(item.prescription || ""))}</div>
@@ -475,7 +456,7 @@ function renderHeatPlaybook() {
               ${pr && Number.isFinite(pr.split_s) ? `<span>${esc(runALabel)}: <b>${pr.split_s.toFixed(2)}s</b></span>` : ""}
               ${vsPrev}
               ${vsBest}
-              ${pr?.status_note ? `<span class="pill">${esc(localizeText(pr.status_note))}</span>` : ""}
+              ${note ? `<span class="pill">${esc(note)}</span>` : ""}
             </div>
             <div>${mySpd}${mySpd && targetSpd ? " · " : ""}${targetSpd}${roomPart}</div>
           </div>
@@ -485,11 +466,8 @@ function renderHeatPlaybook() {
     .join("");
 
   el.querySelectorAll("[data-pb-ghost]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const sid = btn.dataset.pbGhost;
-      setSyncOption(`seg:${sid}`, { autoCompareVideo: true });
-      setSegment(sid, { jumpToEntry: true });
-      activateSubtab("inspector");
+    btn.addEventListener("click", async () => {
+      if (await ghostRace(btn.dataset.pbRun, btn.dataset.pbGhost)) activateSubtab("inspector");
     });
   });
 }

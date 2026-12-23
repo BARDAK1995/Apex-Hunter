@@ -1,3 +1,1 @@
-"""Tesla Autocross Motorsport Analysis & Race-Day Coaching App."""
-
-__version__ = "2.0.0"
+"""Reconstruction of autocross runs from TeslaCam recordings. It covers telemetry, cone maps, timing, geometry and coaching."""

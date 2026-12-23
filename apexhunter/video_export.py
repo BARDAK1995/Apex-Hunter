@@ -1,6 +1,6 @@
-"""Event-agnostic multi-camera MP4 video compositor & motorsport HUD exporter for Apex Hunter.
+"""Compose the recorded cameras of a run with a telemetry overlay and encode one MP4.
 
-Supports 3 quality tiers and 4 universally playable H.264 (yuv420p, +faststart) layouts across Windows & macOS:
+Supports 3 quality tiers and 4 H.264 (yuv420p, +faststart) layouts across Windows & macOS.
   Quality tiers:
     - master     (2.9K Native Master, 36 fps, Lanczos / 1:1 native HW4 sensor crop, CRF 15, preset medium):
         three_views 2896x1628 | four_views 2896x1946 | front_hud 2896x1628 | compare_ab 2896x1628
@@ -15,39 +15,24 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
 import tempfile
-import threading
 import time
+from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
-from functools import lru_cache
+from datetime import datetime
+from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-try:
-    from raceapp.vision.calibration import BACK_LENS_DEFAULT, MODEL3_SPECS
-except Exception:
-    BACK_LENS_DEFAULT = {
-        "camera": "back",
-        "projection": "equidistant",
-        "image_size_px": [1448, 938],
-        "center_px": [724.0, 469.0],
-        "focal_length_px": 459.027379,
-        "rectified_horizontal_fov_deg": 120.0,
-    }
-    MODEL3_SPECS = {
-        "length_m": 4.720,
-        "half_length_m": 2.360,
-        "body_width_m": 1.849,
-        "half_body_width_m": 0.9245,
-        "mirror_width_m": 2.089,
-        "half_mirror_width_m": 1.0445,
-        "mirror_x_range_m": (0.45, 0.85),
-    }
+from raceapp.artifacts import published_runs, staged_file
+from raceapp.media import get_ffmpeg_exe, native_frames
+from raceapp.pipeline import get_event_lock
+from raceapp.telemetry.exposures import ExposureClock, camera_clock
+from raceapp.vision.calibration import BACK_LENS_DEFAULT, MODEL3_SPECS
 
 
 MPS_TO_MPH = 2.236936292
@@ -148,7 +133,7 @@ _REG_FONT_CANDIDATES = (
     "segoeui.ttf",
 )
 
-# Color palette (motorsport broadcast aesthetic matching Apex Hunter + approved 3-view look)
+# Color palette (motorsport broadcast aesthetic matching the dashboard + approved 3-view look)
 COL_CYAN = (98, 227, 237)
 COL_CYAN_BRIGHT = (56, 189, 248)
 COL_AMBER = (245, 158, 11)
@@ -156,7 +141,6 @@ COL_YELLOW = (255, 224, 115)
 COL_PURPLE = (200, 122, 255)
 COL_RED = (255, 65, 65)
 COL_GREEN = (16, 185, 129)
-COL_ORANGE = (251, 146, 60)
 COL_CONE = (255, 145, 66)
 COL_CONE_OUTLINE = (62, 26, 8)
 COL_STROKE = (8, 17, 26, 235)
@@ -168,7 +152,7 @@ COL_WHITE = (255, 255, 255)
 # Cross-platform FFmpeg, Font & Math Utilities
 # ---------------------------------------------------------------------------
 
-def _normalize_quality(quality: str) -> str:
+def normalize_quality(quality: str) -> str:
     key = str(quality or "master").strip().lower()
     if key in _QUALITY_ALIASES:
         return _QUALITY_ALIASES[key]
@@ -177,25 +161,6 @@ def _normalize_quality(quality: str) -> str:
 
 def _sc(val: float, scale: float, minimum: int = 1) -> int:
     return max(minimum, int(round(val * scale)))
-
-
-@lru_cache(maxsize=1)
-def _get_ffmpeg_exe() -> str:
-    """Resolve bundled imageio-ffmpeg executable first, with PATH fallback."""
-    try:
-        import imageio_ffmpeg
-
-        exe = imageio_ffmpeg.get_ffmpeg_exe()
-        if exe and Path(exe).is_file():
-            return exe
-    except Exception:
-        pass
-    found = shutil.which("ffmpeg")
-    if found:
-        return found
-    raise RuntimeError(
-        "FFmpeg executable not found. Install 'imageio-ffmpeg' or ensure 'ffmpeg' is on PATH."
-    )
 
 
 class _FontBook:
@@ -265,41 +230,20 @@ def _interp_angle_deg(a0: float, a1: float, frac: float) -> float:
     return (a0 + frac * diff) % 360.0
 
 
-def _read_exact(pipe: Any, nbytes: int) -> bytes:
-    """Read exactly nbytes from a binary pipe, handling partial reads cleanly."""
-    if pipe is None:
-        return b""
-    chunks: list[bytes] = []
-    remaining = nbytes
-    while remaining > 0:
-        chunk = pipe.read(remaining)
-        if not chunk:
-            break
-        chunks.append(chunk)
-        remaining -= len(chunk)
-    if remaining != 0:
-        return b""
-    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
-
-
 def _alpha_blit(canvas: np.ndarray, overlay_rgba: Image.Image, x: int, y: int) -> None:
-    """Fast vectorized integer alpha composite of a local RGBA Pillow ROI onto an RGB NumPy canvas."""
-    arr = np.asarray(overlay_rgba, dtype=np.uint8)
-    oh, ow = arr.shape[:2]
+    """Composite an RGBA patch in the clipped RGB region, with 8-bit rounding."""
     ch, cw = canvas.shape[:2]
-    x0 = max(0, int(x))
-    y0 = max(0, int(y))
-    x1 = min(cw, int(x) + ow)
-    y1 = min(ch, int(y) + oh)
+    x, y = int(x), int(y)
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(cw, x + overlay_rgba.width), min(ch, y + overlay_rgba.height)
     if x0 >= x1 or y0 >= y1:
         return
-    sub = arr[y0 - int(y) : y1 - int(y), x0 - int(x) : x1 - int(x)]
-    alpha = sub[:, :, 3:4].astype(np.uint16)
-    dst = canvas[y0:y1, x0:x1]
-    inv = 255 - alpha
-    dst[:] = ((sub[:, :, :3].astype(np.uint16) * alpha + dst.astype(np.uint16) * inv + 127) // 255).astype(
-        np.uint8
-    )
+    # Pillow's native masked paste implements (src*a + dst*(255-a) + 127)//255
+    # without constructing several 16-bit images for every panel of every frame.
+    region = canvas[y0:y1, x0:x1]
+    plate = Image.fromarray(np.ascontiguousarray(region))
+    plate.paste(overlay_rgba, (x - x0, y - y0), overlay_rgba)
+    region[:] = np.asarray(plate)
 
 
 def _draw_text(
@@ -321,6 +265,21 @@ def _draw_text(
         stroke_width=stroke_width,
         stroke_fill=stroke_fill,
     )
+
+
+def _mark_frame_holds(canvas, panels, fonts, scale):
+    """Label each affected view independently after the maps and telemetry."""
+    for reader, x, y, w, h, _ in panels:
+        if not reader.holding:
+            continue
+        width, height = _sc(146, scale), _sc(34, scale)
+        badge = Image.new("RGBA", (width, height))
+        draw = ImageDraw.Draw(badge)
+        draw.rounded_rectangle((0, 0, width-1, height-1), radius=_sc(6, scale),
+                               fill=(14, 19, 25, 232), outline=COL_AMBER)
+        _draw_text(draw, (width/2, height/2), "FRAME HOLD",
+                   fonts.get(_sc(16, scale), bold=True), fill=COL_AMBER, stroke_width=0)
+        _alpha_blit(canvas, badge, x + (w-width)//2, y + min(h-height, _sc(14, scale)))
 
 
 def _fmt_speed(speed_mps: float, units: str) -> tuple[str, str]:
@@ -410,7 +369,7 @@ def _gaussian_time_kernel_avg(
 
 
 class _RunTrack:
-    """Fast interpolated telemetry and distance lookup for one processed Apex Hunter run."""
+    """Fast interpolated telemetry and distance lookup for one processed run."""
 
     def __init__(self, doc: dict[str, Any], *, prefiltered_g_window_s: float = 0.0) -> None:
         self.doc = doc
@@ -443,7 +402,6 @@ class _RunTrack:
         self.ds_clr_min = _to_float_array(ds.get("clearance_min_m"), n_d)
 
         valid_d = np.flatnonzero(np.isfinite(self.ds_t))
-        self.valid_d_idx = valid_d
         self.valid_d_s = self.grid_m[valid_d] if len(valid_d) else np.empty(0, dtype=np.float64)
         self.valid_d_t = self.ds_t[valid_d] if len(valid_d) else np.empty(0, dtype=np.float64)
         self.d_min = float(self.valid_d_s[0]) if len(self.valid_d_s) else 0.0
@@ -455,6 +413,11 @@ class _RunTrack:
         ts = doc.get("time_series") or {}
         self.ts_t = _to_float_array(ts.get("t"))
         n_t = len(self.ts_t)
+        self.ts_roll = _to_float_array(ts.get("roll_deg"), n_t)
+        self.ts_pitch = _to_float_array(ts.get("pitch_deg"), n_t)
+        self.ts_gap = _to_float_array(ts.get("is_gap"), n_t)
+        self.ts_sideslip = _to_float_array(ts.get("sideslip_deg"),n_t)
+        self.ts_motion_support = _to_float_array(ts.get("motion_support"),n_t)
         if n_t > 0:
             self.ts_s = _to_float_array(ts.get("s_m"), n_t)
             self.ts_x = _to_float_array(ts.get("x"), n_t)
@@ -481,6 +444,8 @@ class _RunTrack:
             self.ts_throttle = self.ds_throttle[valid_d] if len(valid_d) else np.empty(0)
             self.ts_brake = self.ds_brake[valid_d] if len(valid_d) else np.empty(0)
             self.ts_steer = self.ds_steer[valid_d] if len(valid_d) else np.empty(0)
+            self.ts_roll = self.ts_pitch = self.ts_gap = np.zeros_like(self.ts_t)
+            self.ts_sideslip = self.ts_motion_support = np.zeros_like(self.ts_t)
 
         self.telemetry_time_s = float(
             self.summary.get("telemetry_time_s") or max(0.0, self.t_lap_end - self.t_lap_start)
@@ -620,6 +585,8 @@ class _RunTrack:
             "x": x,
             "y": y,
             "heading_deg": heading,
+            "roll_deg": self._lerp_pair(self.ts_roll, i0, i1, f, 0.0),
+            "pitch_deg": self._lerp_pair(self.ts_pitch, i0, i1, f, 0.0),
             "speed_mps": speed_mps,
             "lat_g": lat_g,
             "lon_g": lon_g,
@@ -695,7 +662,7 @@ def _load_rear_lens(event_dir: Path) -> dict[str, Any]:
                 and f > 0
                 and 40.0 <= hfov <= 160.0
             ):
-                return lens
+                return {**lens, "rectified_horizontal_fov_deg": hfov}
         except Exception:
             pass
     return dict(BACK_LENS_DEFAULT)
@@ -707,7 +674,7 @@ def _rear_rectify_filter(lens: dict[str, Any], out_w: int, out_h: int, interp: s
     f = float(lens["focal_length_px"])
     ih_fov = math.degrees(float(w) / f)
     iv_fov = math.degrees(float(h) / f)
-    hfov = 134.0
+    hfov = float(lens["rectified_horizontal_fov_deg"])
     vfov = math.degrees(2.0 * math.atan((float(out_h) / float(out_w)) * math.tan(math.radians(hfov / 2.0))))
     return (
         f"v360=input=fisheye:output=flat:ih_fov={ih_fov:.6f}:iv_fov={iv_fov:.6f}:"
@@ -734,7 +701,8 @@ def _camera_filter(
     zero horizontal or vertical resampling; otherwise uses crisp `sws_flags` (lanczos / fast_bilinear).
     """
     if camera == "back" and rear_lens is not None:
-        return _rear_rectify_filter(rear_lens, out_w, out_h, interp=v360_interp)
+        vf = _rear_rectify_filter(rear_lens, out_w, out_h, interp=v360_interp)
+        return vf + (",hflip" if mirror else "")
 
     keep_frac = max(0.20, 1.0 - top_crop - bottom_crop)
     ar_base = (float(out_w) / float(out_h)) * keep_frac
@@ -760,24 +728,45 @@ def _resolve_side_cameras(
     mode: str,
 ) -> tuple[str, str, bool]:
     """Return (left_cam_name, right_cam_name, mirror_horizontal)."""
-    def _has_pair(left_cam: str, right_cam: str) -> bool:
-        for c in clips:
-            files = c.get("files") or {}
-            lp = files.get(left_cam)
-            rp = files.get(right_cam)
-            if (lp and (event_dir / lp).is_file()) or (rp and (event_dir / rp).is_file()):
-                return True
-        return False
+    options = {
+        "repeaters": ("left_repeater", "right_repeater", True),
+        "pillars": ("left_pillar", "right_pillar", False),
+    }
+    if mode != "auto":
+        return options[mode]
 
-    if mode == "repeaters":
-        return "left_repeater", "right_repeater", True
-    if mode == "pillars":
-        return "left_pillar", "right_pillar", False
-    if _has_pair("left_repeater", "right_repeater"):
-        return "left_repeater", "right_repeater", True
-    if _has_pair("left_pillar", "right_pillar"):
-        return "left_pillar", "right_pillar", False
-    return "left_repeater", "right_repeater", True
+    def coverage(pair: tuple[str, str, bool]) -> tuple[int, int]:
+        # Keep one perspective for the whole run. Prefer complete pairs and
+        # break ties in favor of the rear-facing repeaters.
+        complete = available = 0
+        for clip in clips:
+            files = clip.get("files") or {}
+            count = sum(1 for cam in pair[:2] if files.get(cam) and (event_dir / files[cam]).is_file())
+            complete += count == 2
+            available += count
+        return complete, available
+
+    return max(options.values(), key=coverage)
+
+
+def _three_view_readers(event_dir, clips, side_cameras, width, main_h, side_h,
+                        run_times, clip_durations, fonts, sws_flags):
+    """The front view and two side feeds, all on the run's exposure clock."""
+    left, right, mirror = _resolve_side_cameras(event_dir, clips, side_cameras)
+    readers = []
+    for camera in ("front", left, right):
+        w, h = (width, main_h) if camera == "front" else (width // 2, side_h)
+        if camera == "back":
+            # The raw rear sensor sees vehicle-right on image-left. The driver
+            # should see a passed cone on the same side in all three views.
+            vf = _camera_filter(camera, w, h, rear_lens=_load_rear_lens(event_dir), mirror=True)
+        else:
+            front = camera == "front"
+            vf = _camera_filter(camera, w, h, top_crop=.33, bottom_crop=.14 if front else 0.,
+                                mirror=mirror and not front, sws_flags=sws_flags)
+        readers.append(_CameraClipReader(event_dir, clips, camera, (w,h), vf,
+                         run_times, clip_durations, fonts, width/1280, sws_flags=sws_flags))
+    return readers
 
 
 @dataclass
@@ -786,9 +775,7 @@ class _ClipSeg:
     path: Path | None
     start_run_t: float
     end_run_t: float
-    pts_start: float
-    pts_end: float
-    cam_offset: float
+    clock: ExposureClock
     clip_duration_s: float | None
 
 
@@ -802,7 +789,6 @@ class _CameraClipReader:
         camera: str,
         panel_size: tuple[int, int],
         vf_geom: str,
-        decode_fps: int,
         run_times: np.ndarray,
         clip_durations: dict[str, float],
         fonts: _FontBook,
@@ -813,11 +799,8 @@ class _CameraClipReader:
         self.event_dir = event_dir
         self.camera = camera
         self.w, self.h = panel_size
-        self.frame_bytes = self.w * self.h * 3
         self.vf_geom = vf_geom
-        self.decode_fps = int(decode_fps)
         self.sws_flags = sws_flags
-        self.ff = _get_ffmpeg_exe()
         self.placeholder = _make_placeholder_frame(
             self.w,
             self.h,
@@ -834,169 +817,91 @@ class _CameraClipReader:
             dur_s: float | None = None
             if rel:
                 cand = (event_dir / rel).resolve()
+                if not cand.is_relative_to(event_dir):
+                    raise ValueError("Camera file is outside the event folder.")
                 if cand.is_file():
                     path = cand
                 dur_s = clip_durations.get(str(rel).replace("\\", "/"))
-            offsets = c.get("cam_offsets_s") or {}
             self.segs.append(
                 _ClipSeg(
                     index=idx,
                     path=path,
                     start_run_t=float(c.get("start_run_t", 0.0)),
                     end_run_t=float(c.get("end_run_t", 0.0)),
-                    pts_start=float(c.get("clip_pts_start", 0.0)),
-                    pts_end=float(c.get("clip_pts_end", 0.0)),
-                    cam_offset=float(offsets.get(camera, 0.0)),
+                    clock=camera_clock(event_dir,c,camera),
                     clip_duration_s=dur_s,
                 )
             )
 
-        self._seg_bounds: dict[int, tuple[float, float]] = {}
-        if self.segs and len(run_times) > 0:
-            for t_val in run_times:
-                seg_i = self._locate_seg_idx(float(t_val))
-                if seg_i is None:
-                    continue
-                seg = self.segs[seg_i]
-                t_cam = seg.pts_start + (float(t_val) - seg.start_run_t) + seg.cam_offset
-                lo, hi = self._seg_bounds.get(seg_i, (t_cam, t_cam))
-                self._seg_bounds[seg_i] = (min(lo, t_cam), max(hi, t_cam))
+        self._last_requested = -np.inf
+        self._stream = None
+        self._active_seg_idx = None
+        self._next = None
+        self._prev = None
+        self.holding = False
+        self.exposure_time = None
+        self.exposure_pts = None
+        self._end = float(np.max(run_times)) if len(run_times) else -np.inf
 
-        self._active_seg_idx: int | None = None
-        self._proc: subprocess.Popen[bytes] | None = None
-        self._err_thread: threading.Thread | None = None
-        self._err_chunks: list[bytes] = []
-        self._pipe_start_pts: float = 0.0
-        self._pipe_frame_idx: int = -1
-        self._pipe_eof: bool = False
-        self._last_frame: np.ndarray | None = None
-
-    def _locate_seg_idx(self, run_t: float) -> int | None:
-        if not self.segs:
-            return None
-        if len(self.segs) == 1:
-            return 0
-        if run_t <= self.segs[0].end_run_t + 1e-4:
-            return 0
-        if run_t >= self.segs[-1].start_run_t - 1e-4:
-            return len(self.segs) - 1
-        for i, seg in enumerate(self.segs):
-            if seg.start_run_t - 1e-4 <= run_t <= seg.end_run_t + 1e-4:
+    def _locate_seg_idx(self, run_t):
+        # The outer files may contain requested lead-in and lead-out video.
+        for i,seg in enumerate(self.segs):
+            if i and run_t<seg.start_run_t:
+                a,b = self.segs[i-1].end_run_t,seg.start_run_t
+                if b-a>.12:
+                    return None
+                return i-1 if run_t<(a+b)*.5 else i
+            if run_t<=seg.end_run_t or i==len(self.segs)-1:
                 return i
         return None
 
-    def _close_proc(self) -> None:
-        proc = self._proc
-        self._proc = None
-        if proc is not None:
-            try:
-                if proc.stdout is not None:
-                    proc.stdout.close()
-            except Exception:
-                pass
-            try:
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=2.0)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait(timeout=2.0)
-            except Exception:
-                pass
-        if self._err_thread is not None:
-            self._err_thread.join(timeout=1.5)
-            self._err_thread = None
-
-    def _open_seg(self, seg_idx: int) -> None:
-        self._close_proc()
-        self._active_seg_idx = seg_idx
-        self._pipe_frame_idx = -1
-        self._pipe_eof = False
-        seg = self.segs[seg_idx]
-        if seg.path is None or not seg.path.is_file():
-            self._pipe_eof = True
+    def _open_seg(self, seg, run_t):
+        self.close()
+        self._active_seg_idx = seg.index
+        self._prev = None
+        self._next = None
+        if seg.path is None:
             return
-
-        lo_cam, hi_cam = self._seg_bounds.get(seg_idx, (seg.pts_start + seg.cam_offset, seg.pts_end + seg.cam_offset))
-        decode_start = max(0.0, lo_cam)
-        decode_end = max(decode_start + 0.05, hi_cam)
+        start = max(0.,seg.clock.to_media(run_t)-.1)
+        last = self._end if seg.index==len(self.segs)-1 else min(self._end,seg.end_run_t)
+        end = seg.clock.to_media(max(last,run_t))+.12
         if seg.clip_duration_s is not None:
-            decode_start = min(decode_start, max(0.0, seg.clip_duration_s - 0.1))
-            decode_end = min(decode_end, seg.clip_duration_s + 0.2)
-        decode_frames = max(2, int(math.ceil((decode_end - decode_start) * self.decode_fps)) + 4)
+            start = min(start,max(0.,seg.clip_duration_s-.12))
+        self._stream = native_frames(seg.path,start,end,self.vf_geom,
+                                     (self.h,self.w,3),"rgb24",sws_flags=self.sws_flags)
+        self._next = next(self._stream,None)
 
-        vf_full = f"{self.vf_geom},fps={self.decode_fps}:round=near"
-        cmd = [
-            self.ff,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-threads",
-            "3",
-            "-ss",
-            f"{decode_start:.4f}",
-            "-i",
-            str(seg.path),
-            "-an",
-            "-sn",
-            "-sws_flags",
-            self.sws_flags,
-            "-vf",
-            vf_full,
-            "-frames:v",
-            str(decode_frames),
-            "-pix_fmt",
-            "rgb24",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ]
-        self._err_chunks = []
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self._proc = proc
-        self._pipe_start_pts = decode_start
+    def read_at(self, run_t):
+        index = self._locate_seg_idx(run_t)
+        self.holding = index is None
+        if index is None:
+            return self._prev[1] if self._prev else self.placeholder
+        seg = self.segs[index]
+        if index!=self._active_seg_idx or run_t<self._last_requested:
+            self._open_seg(seg,run_t)
+        self._last_requested = run_t
+        # Choose the nearest native exposure on the measured clock. An FPS
+        # filter would first duplicate/drop frames using jittery container PTS.
+        while self._next is not None:
+            if self._prev is not None:
+                midpoint = .5*(seg.clock.to_run(self._prev[0])+seg.clock.to_run(self._next[0]))
+                if run_t<midpoint:
+                    break
+            self._prev = self._next
+            self._next = next(self._stream,None)
+        if self._prev is None:
+            self.exposure_time = self.exposure_pts = None
+            return self.placeholder
+        self.exposure_pts,frame = self._prev
+        self.exposure_time = float(seg.clock.to_run(self.exposure_pts))
+        self.holding = abs(run_t-self.exposure_time)>.05
+        return frame
 
-        def _drain(stderr_pipe: Any, sink: list[bytes]) -> None:
-            try:
-                while True:
-                    data = stderr_pipe.read(4096)
-                    if not data:
-                        break
-                    sink.append(data)
-            except Exception:
-                pass
-
-        self._err_thread = threading.Thread(target=_drain, args=(proc.stderr, self._err_chunks), daemon=True)
-        self._err_thread.start()
-
-    def read_at(self, run_t: float) -> np.ndarray:
-        seg_idx = self._locate_seg_idx(run_t)
-        if seg_idx is None:
-            return self._last_frame if self._last_frame is not None else self.placeholder
-
-        if seg_idx != self._active_seg_idx:
-            self._open_seg(seg_idx)
-
-        seg = self.segs[seg_idx]
-        if self._proc is None or self._pipe_eof:
-            return self._last_frame if self._last_frame is not None else self.placeholder
-
-        t_cam = seg.pts_start + (run_t - seg.start_run_t) + seg.cam_offset
-        want_idx = max(0, int(round((t_cam - self._pipe_start_pts) * self.decode_fps)))
-
-        while self._pipe_frame_idx < want_idx and not self._pipe_eof:
-            raw = _read_exact(self._proc.stdout, self.frame_bytes)
-            if len(raw) != self.frame_bytes:
-                self._pipe_eof = True
-                break
-            self._last_frame = np.frombuffer(raw, dtype=np.uint8).reshape((self.h, self.w, 3))
-            self._pipe_frame_idx += 1
-
-        return self._last_frame if self._last_frame is not None else self.placeholder
-
-    def close(self) -> None:
-        self._close_proc()
+    def close(self):
+        if self._stream is not None:
+            self._stream.close()
+            self._stream = None
+        self._active_seg_idx = None
 
 
 # ---------------------------------------------------------------------------
@@ -1969,6 +1874,47 @@ def _draw_compare_bottom_deck(
 # Main Public Exporter API
 # ---------------------------------------------------------------------------
 
+def default_fps(quality: str) -> int:
+    return int(_QUALITY_SPECS[quality]["default_fps"])
+
+
+@contextmanager
+def _encoder(out_path, width, height, fps, qspec):
+    """Publish only after FFmpeg has successfully closed the entire movie."""
+    with staged_file(out_path) as temp:
+        cmd = [
+            get_ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-r", str(fps), "-i", "pipe:0",
+            "-an", "-c:v", "libx264", "-profile:v", "high", "-preset", str(qspec["preset"]),
+            "-crf", str(qspec["crf"]), "-threads", "8", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(temp),
+        ]
+        with tempfile.TemporaryFile() as errors, subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=errors) as proc:
+            try:
+                yield proc.stdin
+                proc.stdin.close()
+                if proc.wait() != 0:
+                    raise BrokenPipeError
+            except BrokenPipeError as exc:
+                proc.wait()
+                errors.seek(0)
+                raise RuntimeError(f"FFmpeg MP4 encoding failed: {errors.read().decode(errors='replace')}") from exc
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+        os.replace(temp, out_path)
+
+
+def _locked_render(fn):
+    """Keep background gate edits from changing the inputs of an active render."""
+    @wraps(fn)
+    def locked(event_dir, *args, **kwargs):
+        with get_event_lock(Path(event_dir)):
+            return fn(event_dir, *args, **kwargs)
+    return locked
+
+
+@_locked_render
 def render_run_video(
     event_dir: Path | str,
     run_id: str,
@@ -1988,13 +1934,13 @@ def render_run_video(
     output_path: Path | str | None = None,
     progress_cb: Callable[[str, float, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Composite and encode a universally playable H.264 MP4 race video for any Apex Hunter event.
+    """Composite and encode a universally playable H.264 MP4 race video for any processed event.
 
     Args:
         quality: "master" (default, 2.9K native HW4 2896x1628 @ 36fps CRF 15),
                  "high_1080p" (1920x1080 @ 36fps CRF 17), or "fast_720p" (1280x720 @ 30fps CRF 20).
                  Aliases ("2.9k"/"native", "1080p", "720p") are also accepted.
-        fps: Optional override; defaults to 36 for master/high_1080p and 30 for fast_720p.
+        fps: Optional override. The default is 36 fps, or 30 fps for fast_720p.
 
     Returns:
         dict with keys: output_path, relpath, filename, size_bytes, duration_s,
@@ -2019,9 +1965,9 @@ def render_run_video(
     if compare_sync not in VALID_COMPARE_SYNCS:
         raise ValueError(f"Unsupported compare_sync {compare_sync!r}; expected one of {VALID_COMPARE_SYNCS}")
 
-    norm_quality = _normalize_quality(quality)
+    norm_quality = normalize_quality(quality)
     qspec = _QUALITY_SPECS[norm_quality]
-    fps_int = int(qspec["default_fps"] if fps is None else fps)
+    fps_int = int(default_fps(norm_quality) if fps is None else fps)
     if fps_int not in (24, 25, 30, 36, 60):
         fps_int = max(15, min(60, fps_int))
 
@@ -2039,6 +1985,8 @@ def render_run_video(
     def _safe_run_path(rid: str) -> Path:
         if not rid or "/" in rid or "\\" in rid or ".." in rid:
             raise ValueError(f"Invalid run_id: {rid!r}")
+        if rid not in published_runs(bundle):
+            raise ValueError(f"Run {rid} does not belong to the current event analysis.")
         p = (raceapp_dir / "runs" / f"{rid}.json").resolve()
         if not p.is_file():
             raise FileNotFoundError(f"Run payload not found: {p}")
@@ -2088,12 +2036,9 @@ def render_run_video(
         else:
             ref_tag = "Δ REF"
         if ref_id and ref_id != run_id:
-            try:
-                run_b = _RunTrack(json.loads(_safe_run_path(ref_id).read_text(encoding="utf-8-sig")), prefiltered_g_window_s=g_filt_win)
-                if ref_tag == "Δ REF":
-                    ref_tag = f"Δ {run_b.label}"
-            except Exception:
-                run_b = None
+            run_b = _RunTrack(json.loads(_safe_run_path(ref_id).read_text(encoding="utf-8-sig")), prefiltered_g_window_s=g_filt_win)
+            if ref_tag == "Δ REF":
+                ref_tag = f"Δ {run_b.label}"
 
     # --- 2. Resolve output window (full run + lead/tail OR single segment + 1.5s pad) ---
     seg_obj: dict[str, Any] | None = None
@@ -2137,11 +2082,6 @@ def render_run_video(
 
     # --- 3. Compute Run B synchronized timeline ---
     anchor_m = float(sync_gate_m or 0.0)
-    sync_label = "Start (0m)" if anchor_m <= 0.5 else f"{anchor_m:.0f}m"
-    for idx, s in enumerate(bundle.get("segments") or [], 1):
-        if abs(float(s.get("start_m", -999.0)) - anchor_m) < 0.75 and anchor_m > 0.5:
-            sync_label = f"S{idx} ({anchor_m:.0f}m)"
-            break
 
     t_b_frames: np.ndarray | None = None
     b_finished_flags: np.ndarray | None = None
@@ -2154,7 +2094,6 @@ def render_run_video(
                 anchor_m = common
                 t_a0 = run_a.time_at_dist(anchor_m)
                 t_b0 = run_b.time_at_dist(anchor_m)
-                sync_label = f"{anchor_m:.0f}m"
         if t_a0 is None:
             t_a0 = run_a.t_lap_start
         if t_b0 is None:
@@ -2192,13 +2131,19 @@ def render_run_video(
             else:
                 t_b_frames = raw_tb
 
+    sync_label = f"{anchor_m * M_TO_FT:.0f} ft" if units == "imperial" else f"{anchor_m:.0f} m"
+    for idx, s in enumerate(bundle["segments"], 1):
+        if abs(s["start_m"] - anchor_m) < 0.75:
+            sync_label = f"S{idx} ({sync_label})" if idx > 1 else "at the start"
+
     # --- 4. Determine destination path & build camera panel streams ---
     if output_path is not None:
         out_path = Path(output_path).resolve()
     else:
         exports_dir = raceapp_dir / "exports"
         exports_dir.mkdir(parents=True, exist_ok=True)
-        seg_part = f"_{_slug_part(segment_id)}" if segment_id else ""
+        # The time gives each render its own file. Windows cannot replace a film while somebody watches it.
+        seg_part = (f"_{_slug_part(segment_id)}" if segment_id else "") + f"_{H}p{fps_int}_{datetime.now():%Y%m%d-%H%M%S}"
         if layout == "compare_ab" and run_b is not None:
             fname = f"{_slug_part(run_id)}_vs_{_slug_part(run_b.run_id)}_{compare_sync}_{units}{seg_part}.mp4"
         else:
@@ -2220,23 +2165,9 @@ def render_run_video(
     if layout == "three_views":
         front_h, div_h, side_h = tv_g["front_h"], tv_g["div_h"], tv_g["side_h"]
         side_y = front_h + div_h
-        left_cam, right_cam, side_mirror = _resolve_side_cameras(ev_dir, run_a.clips, side_cameras)
-        r_front = _CameraClipReader(
-            ev_dir, run_a.clips, "front", (W, front_h),
-            _camera_filter("front", W, front_h, top_crop=0.33, bottom_crop=0.14, sws_flags=sws_flags),
-            fps_int, t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
-        )
-        r_left = _CameraClipReader(
-            ev_dir, run_a.clips, left_cam, (half_w, side_h),
-            _camera_filter(left_cam, half_w, side_h, top_crop=0.33, bottom_crop=0.0, mirror=side_mirror, sws_flags=sws_flags),
-            fps_int, t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
-        )
-        r_right = _CameraClipReader(
-            ev_dir, run_a.clips, right_cam, (half_w, side_h),
-            _camera_filter(right_cam, half_w, side_h, top_crop=0.33, bottom_crop=0.0, mirror=side_mirror, sws_flags=sws_flags),
-            fps_int, t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
-        )
-        readers = [r_front, r_left, r_right]
+        readers = _three_view_readers(ev_dir, run_a.clips, side_cameras, W, front_h, side_h,
+                                      t_a_frames, clip_durations, fonts, sws_flags)
+        r_front, r_left, r_right = readers
         panel_specs = [
             (r_front, 0, 0, W, front_h, "A"),
             (r_left, 0, side_y, half_w, side_h, "A"),
@@ -2251,22 +2182,22 @@ def render_run_video(
         r_front = _CameraClipReader(
             ev_dir, run_a.clips, "front", (W, front_h),
             _camera_filter("front", W, front_h, top_crop=0.35, bottom_crop=0.21, sws_flags=sws_flags),
-            fps_int, t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
+            t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
         )
         r_left = _CameraClipReader(
             ev_dir, run_a.clips, left_cam, (half_w, side_h),
             _camera_filter(left_cam, half_w, side_h, top_crop=0.36, bottom_crop=0.06, mirror=side_mirror, sws_flags=sws_flags),
-            fps_int, t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
+            t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
         )
         r_right = _CameraClipReader(
             ev_dir, run_a.clips, right_cam, (half_w, side_h),
             _camera_filter(right_cam, half_w, side_h, top_crop=0.36, bottom_crop=0.06, mirror=side_mirror, sws_flags=sws_flags),
-            fps_int, t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
+            t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
         )
         r_back = _CameraClipReader(
             ev_dir, run_a.clips, "back", (W, rear_h),
             _camera_filter("back", W, rear_h, rear_lens=rear_lens, sws_flags=sws_flags, v360_interp=v360_interp),
-            fps_int, t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
+            t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
             label_if_missing="REAR CAMERA UNAVAILABLE",
         )
         readers = [r_front, r_left, r_right, r_back]
@@ -2280,7 +2211,7 @@ def render_run_video(
         r_front = _CameraClipReader(
             ev_dir, run_a.clips, "front", (W, H),
             _camera_filter("front", W, H, top_crop=0.09, bottom_crop=0.04, sws_flags=sws_flags),
-            fps_int, t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
+            t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
         )
         readers = [r_front]
         panel_specs = [(r_front, 0, 0, W, H, "A")]
@@ -2290,12 +2221,12 @@ def render_run_video(
         r_a = _CameraClipReader(
             ev_dir, run_a.clips, "front", (half_w, cam_h),
             _camera_filter("front", half_w, cam_h, top_crop=0.14, bottom_crop=0.06, sws_flags=sws_flags),
-            fps_int, t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
+            t_a_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
         )
         r_b = _CameraClipReader(
             ev_dir, run_b.clips, "front", (half_w, cam_h),
             _camera_filter("front", half_w, cam_h, top_crop=0.14, bottom_crop=0.06, sws_flags=sws_flags),
-            fps_int, t_b_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
+            t_b_frames, clip_durations, fonts, ui_scale, sws_flags=sws_flags,
         )
         readers = [r_a, r_b]
         panel_specs = [
@@ -2329,7 +2260,7 @@ def render_run_video(
                 width=max(1, int(round(ui_scale * 0.85))),
             )
             _draw_text(rd, (rb_w * 0.5, rb_h * 0.5), "REAR · RECTIFIED", fonts.get(_sc(11, ui_scale), bold=True), fill=(214, 232, 244), stroke_width=0)
-    else:
+    elif layout == "compare_ab":
         assert run_b is not None
         compare_header_rgb = _draw_compare_header_static(
             W, cm_g["header_h"], fonts, ui_scale, run_a, run_b, compare_sync, sync_label, seg_label
@@ -2359,61 +2290,6 @@ def render_run_video(
         )
         _draw_text(bd, (bf_w * 0.5, bf_h * 0.5), "B FINISHED", fonts.get(_sc(13, ui_scale), bold=True), fill=(9, 14, 22), stroke_width=0)
 
-    # --- 6. Spawn H.264 encoder to atomic temporary file in destination directory ---
-    fd, tmp_name = tempfile.mkstemp(dir=str(out_path.parent), prefix=f".{out_path.stem}_", suffix=".mp4")
-    os.close(fd)
-    tmp_path = Path(tmp_name)
-
-    ff = _get_ffmpeg_exe()
-    enc_cmd = [
-        ff,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgb24",
-        "-s",
-        f"{W}x{H}",
-        "-r",
-        str(fps_int),
-        "-i",
-        "pipe:0",
-        "-an",
-        "-c:v",
-        "libx264",
-        "-profile:v",
-        "high",
-        "-preset",
-        str(qspec["preset"]),
-        "-crf",
-        str(qspec["crf"]),
-        "-threads",
-        "8",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        str(tmp_path),
-    ]
-    enc_err: list[bytes] = []
-    encoder = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-
-    def _drain_enc(stderr_pipe: Any, sink: list[bytes]) -> None:
-        try:
-            while True:
-                data = stderr_pipe.read(4096)
-                if not data:
-                    break
-                sink.append(data)
-        except Exception:
-            pass
-
-    enc_err_thread = threading.Thread(target=_drain_enc, args=(encoder.stderr, enc_err), daemon=True)
-    enc_err_thread.start()
-
     canvas = np.zeros((H, W, 3), dtype=np.uint8)
     if compare_header_rgb is not None:
         canvas[0 : cm_g["header_h"], 0:W] = compare_header_rgb
@@ -2433,12 +2309,13 @@ def render_run_video(
     cm_accent_h = max(2, _sc(2.5, ui_scale))
     cm_seam_half = cm_seam_w // 2
 
-    try:
-        assert encoder.stdin is not None
+    with ExitStack() as stack:
+        for reader in readers:
+            stack.callback(reader.close)
+        stream = stack.enter_context(_encoder(out_path, W, H, fps_int, qspec))
         for i in range(total_frames):
             t_a = float(t_a_frames[i])
             t_b = float(t_b_frames[i]) if t_b_frames is not None else t_a
-
             # 6a. Blit synchronized camera panels into reusable RGB canvas
             for reader, px, py, pw, ph, tag in panel_specs:
                 frame = reader.read_at(t_a if tag == "A" else t_b)
@@ -2522,8 +2399,10 @@ def render_run_video(
                 )
                 canvas[cm_deck_y : cm_deck_y + cm_deck_h, 0:W] = deck_rgb
 
+            _mark_frame_holds(canvas, panel_specs, fonts, ui_scale)
+
             # 6d. Stream raw RGB frame straight into libx264 encoder stdin
-            encoder.stdin.write(memoryview(canvas))
+            stream.write(memoryview(canvas))
 
             if (i + 1) % 18 == 0 or i + 1 == total_frames:
                 frac = (i + 1) / float(total_frames)
@@ -2533,32 +2412,14 @@ def render_run_video(
                 emit("render", pct, f"Compositing frame {i + 1}/{total_frames} ({live_fps:.1f} fps)…")
 
         emit("finalize", 96.0, "Finalizing H.264 MP4 faststart container…")
-        encoder.stdin.close()
-        rc = encoder.wait()
-        enc_err_thread.join(timeout=3.0)
-        if rc != 0:
-            err_txt = b"".join(enc_err).decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"FFmpeg MP4 encoding failed (exit {rc}): {err_txt}")
 
-        os.replace(tmp_path, out_path)
-    except BaseException:
+    library = None
+    if output_path is None:
+        from .library import write_library
         try:
-            if encoder.stdin and not encoder.stdin.closed:
-                encoder.stdin.close()
-        except Exception:
-            pass
-        try:
-            if encoder.poll() is None:
-                encoder.kill()
-                encoder.wait(timeout=2.0)
-        except Exception:
-            pass
-        tmp_path.unlink(missing_ok=True)
-        raise
-    finally:
-        for r in readers:
-            r.close()
-        enc_err_thread.join(timeout=1.5)
+            library = write_library(ev_dir)
+        except Exception as exc:
+            emit("library", 99.5, f"Movie saved. Could not refresh the film library. {exc}")
 
     size_bytes = int(out_path.stat().st_size)
     duration_s = round(total_frames / float(fps_int), 3)
@@ -2575,6 +2436,7 @@ def render_run_video(
     )
     return {
         "output_path": str(out_path),
+        "library_path": str(library) if library else None,
         "relpath": relpath,
         "filename": out_path.name,
         "size_bytes": size_bytes,
@@ -2588,4 +2450,4 @@ def render_run_video(
     }
 
 
-__all__ = ["VALID_QUALITIES", "render_run_video"]
+__all__ = ["VALID_LAYOUTS", "VALID_QUALITIES", "default_fps", "render_run_video"]

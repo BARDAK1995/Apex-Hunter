@@ -4,43 +4,23 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
-import math
-import re
-import shutil
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
 
+from raceapp.media import get_ffmpeg_exe, native_frames
 from .calibration import is_car_body_pixel
 
 
-DETECTOR_VERSION = "v2.3"
+DETECTOR_VERSION = "v2.5"
 FRONT_WORK_SIZE = (768, 498)
 SIDE_WORK_SIZE = (576, 374)
-
-_PTS_RE = re.compile(r"pts_time:([-\d\.]+)")
-
-
-@lru_cache(maxsize=1)
-def get_ffmpeg_exe() -> str:
-    try:
-        import imageio_ffmpeg
-
-        exe = imageio_ffmpeg.get_ffmpeg_exe()
-        if exe and Path(exe).is_file():
-            return exe
-    except Exception:
-        pass
-    found = shutil.which("ffmpeg")
-    if found:
-        return found
-    raise RuntimeError("FFmpeg executable not found (checked imageio_ffmpeg and PATH)")
 
 
 @lru_cache(maxsize=16)
@@ -49,24 +29,7 @@ def _body_roi_mask(camera: str, w: int, h: int) -> np.ndarray:
     yy, xx = np.indices((h, w), dtype=np.float32)
     un = (xx + 0.5) / float(w)
     vn = (yy + 0.5) / float(h)
-    valid = np.ones((h, w), dtype=bool)
-    if camera == "front":
-        valid &= (vn >= 0.30) & (vn <= 0.875)
-    elif camera == "left_repeater":
-        body_u = 0.08 + np.maximum(0.0, vn - 0.35) * 0.36
-        valid &= (un >= body_u) & (vn >= 0.36) & (vn <= 0.96)
-    elif camera == "right_repeater":
-        body_u = 0.92 - np.maximum(0.0, vn - 0.35) * 0.36
-        valid &= (un <= body_u) & (vn >= 0.36) & (vn <= 0.96)
-    elif camera == "left_pillar":
-        corner = (vn > 0.78) & (un > 0.72 + (1.0 - vn) * 0.65)
-        valid &= (~corner) & (vn >= 0.36) & (vn <= 0.985)
-    elif camera == "right_pillar":
-        corner = (vn > 0.78) & (un < 0.28 - (1.0 - vn) * 0.65)
-        valid &= (~corner) & (vn >= 0.36) & (vn <= 0.985)
-    elif camera == "back":
-        valid &= (vn >= 0.22) & (vn <= 0.82)
-    return valid
+    return ~is_car_body_pixel(camera,un,vn)
 
 
 @lru_cache(maxsize=16)
@@ -82,23 +45,7 @@ def _body_roi_u8(camera: str, w: int, h: int) -> tuple[int, int, np.ndarray]:
     return y_off, y_end, roi_u8
 
 
-def _read_exact(stream: Any, n: int) -> bytes:
-    """Read exactly n bytes from a binary pipe (handling partial reads cleanly across OSes)."""
-    buf = stream.read(n)
-    if not buf or len(buf) == n:
-        return buf
-    chunks = [buf]
-    got = len(buf)
-    while got < n:
-        more = stream.read(n - got)
-        if not more:
-            break
-        chunks.append(more)
-        got += len(more)
-    return b"".join(chunks)
-
-
-def decode_video_slice(
+def _decode_frames(
     video_path: Path,
     t_start: float,
     t_end: float,
@@ -106,74 +53,30 @@ def decode_video_slice(
     height: int,
     stride: int = 4,
     threads: int = 2,
-) -> list[tuple[float, np.ndarray]]:
+    *,
+    consume: Callable[[np.ndarray], Any] | None = None,
+    grey: bool = False,
+) -> list[tuple[float, Any]]:
     """Decode [t_start, t_end] from an MP4 via CPU FFmpeg pipe with exact native PTS timestamps.
 
-    Drains stderr on a background thread so Windows pipes never deadlock.
+    A consumer can reduce each frame on arrival, keeping memory bounded
+    when scanning a full recording for optical flow or cone detections.
     """
     if not video_path.is_file() or t_end <= t_start + 0.02:
         return []
-    ff = get_ffmpeg_exe()
-    seek = max(0.0, float(t_start) - 1.5)
+    # FFmpeg's n starts at zero *after* seeking. Anchor a decimated scan
+    # to the clip, so moving a gate or filling a cache cannot silently
+    # choose a different exposure for every observation on this pass.
+    seek = 0. if stride > 1 else max(0.0, float(t_start) - 1.5)
     stop_ts = float(t_end) + 0.35
+    scaling = "bilinear" if grey else "fast_bilinear"
     vf = (
         f"select='gte(t,{t_start:.4f})*lte(t,{t_end:.4f})*not(mod(n,{max(1, int(stride))}))',"
-        f"scale={width}:{height}:flags=fast_bilinear,showinfo"
+        f"scale={width}:{height}:flags={scaling}"
     )
-    cmd = [
-        ff,
-        "-hide_banner",
-        "-loglevel",
-        "info",
-        "-threads",
-        str(max(1, int(threads))),
-        "-ss",
-        f"{seek:.4f}",
-        "-copyts",
-        "-i",
-        str(video_path),
-        "-an",
-        "-sn",
-        "-to",
-        f"{stop_ts:.4f}",
-        "-vf",
-        vf,
-        "-fps_mode",
-        "passthrough",
-        "-pix_fmt",
-        "bgr24",
-        "-f",
-        "rawvideo",
-        "-",
-    ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    err_chunks: list[bytes] = []
-
-    def _drain_err() -> None:
-        assert proc.stderr is not None
-        err_chunks.append(proc.stderr.read())
-
-    th = threading.Thread(target=_drain_err, daemon=True)
-    th.start()
-
-    frame_bytes = width * height * 3
-    frames: list[np.ndarray] = []
-    assert proc.stdout is not None
-    try:
-        while True:
-            buf = _read_exact(proc.stdout, frame_bytes)
-            if len(buf) < frame_bytes:
-                break
-            frames.append(np.frombuffer(buf, np.uint8).reshape(height, width, 3).copy())
-    finally:
-        proc.stdout.close()
-        th.join(timeout=15.0)
-        proc.wait(timeout=15.0)
-
-    err_txt = b"".join(err_chunks).decode(errors="replace")
-    pts_list = [float(m) for m in _PTS_RE.findall(err_txt)]
-    n = min(len(frames), len(pts_list))
-    return [(pts_list[i], frames[i]) for i in range(n)]
+    shape = (height,width) if grey else (height,width,3)
+    frames = native_frames(video_path,seek,stop_ts,vf,shape,"gray" if grey else "bgr24",threads)
+    return [(pts,consume(frame) if consume else frame.copy()) for pts,frame in frames]
 
 
 def _stream_scan_video_slice(
@@ -190,70 +93,11 @@ def _stream_scan_video_slice(
 
     Overlaps Python/OpenCV detection with FFmpeg H.264 decoding and keeps only 1 frame in RAM per worker.
     """
-    if not video_path.is_file() or t_end <= t_start + 0.02:
-        return []
-    ff = get_ffmpeg_exe()
-    seek = max(0.0, float(t_start) - 1.5)
-    stop_ts = float(t_end) + 0.35
-    vf = (
-        f"select='gte(t,{t_start:.4f})*lte(t,{t_end:.4f})*not(mod(n,{max(1, int(stride))}))',"
-        f"scale={width}:{height}:flags=fast_bilinear,showinfo"
+    samples = _decode_frames(
+        video_path, t_start, t_end, width, height, stride, threads,
+        consume=lambda frame: detect_cones_in_frame(frame, camera=camera),
     )
-    cmd = [
-        ff,
-        "-hide_banner",
-        "-loglevel",
-        "info",
-        "-threads",
-        str(max(1, int(threads))),
-        "-ss",
-        f"{seek:.4f}",
-        "-copyts",
-        "-i",
-        str(video_path),
-        "-an",
-        "-sn",
-        "-to",
-        f"{stop_ts:.4f}",
-        "-vf",
-        vf,
-        "-fps_mode",
-        "passthrough",
-        "-pix_fmt",
-        "bgr24",
-        "-f",
-        "rawvideo",
-        "-",
-    ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    err_chunks: list[bytes] = []
-
-    def _drain_err() -> None:
-        assert proc.stderr is not None
-        err_chunks.append(proc.stderr.read())
-
-    th = threading.Thread(target=_drain_err, daemon=True)
-    th.start()
-
-    frame_bytes = width * height * 3
-    frame_boxes: list[list[dict[str, Any]]] = []
-    assert proc.stdout is not None
-    try:
-        while True:
-            buf = _read_exact(proc.stdout, frame_bytes)
-            if len(buf) < frame_bytes:
-                break
-            bgr = np.frombuffer(buf, np.uint8).reshape(height, width, 3)
-            frame_boxes.append(detect_cones_in_frame(bgr, camera=camera))
-    finally:
-        proc.stdout.close()
-        th.join(timeout=15.0)
-        proc.wait(timeout=15.0)
-
-    err_txt = b"".join(err_chunks).decode(errors="replace")
-    pts_list = [float(m) for m in _PTS_RE.findall(err_txt)]
-    n = min(len(frame_boxes), len(pts_list))
-    return [{"pts_s": round(float(pts_list[i]), 5), "boxes": frame_boxes[i]} for i in range(n)]
+    return [{"pts_s": round(pts, 5), "boxes": boxes} for pts, boxes in samples]
 
 
 def extract_foe_pairs(
@@ -739,7 +583,7 @@ def scan_clip_interval(
 ) -> list[dict[str, Any]]:
     """Scan [t_start, t_end] of one camera clip for cone detections, using incremental-safe disk cache.
 
-    Cache entries are keyed by (relpath, size, mtime_ns, camera, size, stride) with +-1.0s padding
+    Cache entries are keyed by (relpath, size, mtime_ns, camera, size, stride) with 0.25 s padding
     around the scanned interval so minor Heat 2+ start/finish shifts remain 100% cache hits.
     """
     video_path = (event_dir / relpath).resolve()
@@ -761,7 +605,7 @@ def scan_clip_interval(
                 if isinstance(loaded, dict) and isinstance(loaded.get("frames"), list):
                     existing_data = loaded
                     intervals = loaded.get("intervals") or []
-                    if any(a <= t_start + 0.05 and b >= t_end - 0.05 for a, b in intervals):
+                    if any(a <= max(0., t_start - 0.05) and b >= t_end + 0.05 for a, b in intervals):
                         return [
                             fr
                             for fr in loaded["frames"]
@@ -786,7 +630,7 @@ def scan_clip_interval(
 
     if cpath is not None:
         merged_frames = results
-        intervals = [[round(req_lo, 3), round(req_hi, 3)]]
+        intervals = [[req_lo, req_hi]]
         if existing_data is not None:
             by_pts: dict[float, dict[str, Any]] = {
                 float(fr["pts_s"]): fr for fr in existing_data.get("frames", [])
@@ -890,7 +734,6 @@ def extract_cone_thumb(event_dir: Path | str, cone_evidence: dict[str, Any]) -> 
     cx = (x0 + x1) // 2
     cy = (y0 + y1) // 2
     bw = max(8, x1 - x0)
-    bh = max(8, y1 - y0)
 
     # Draw crisp mint-green bounding box + pavement contact tick
     pad = 3

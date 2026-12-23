@@ -1,16 +1,13 @@
-"""Pipeline orchestrator and thread-safe async job manager with SSE progress streaming."""
+"""Run the stages of the reconstruction in order."""
 from __future__ import annotations
 
 import json
 import threading
 import time
-import traceback
 import uuid
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
 
 
 ProgressCallback = Callable[[str, float, str], None]
@@ -27,23 +24,6 @@ def get_event_lock(event_dir: Path) -> threading.Lock:
             lock = threading.Lock()
             _EVENT_LOCKS[key] = lock
         return lock
-
-
-def check_available_stages() -> dict[str, bool]:
-    avail = {}
-    for name, module_name, attr in (
-        ("telemetry", "telemetry", "run_telemetry_stage"),
-        ("vision", "vision", "run_vision_stage"),
-        ("cone_slam", "telemetry", "run_cone_slam_stage"),
-        ("analytics", "analytics", "run_analytics_stage"),
-        ("video_export", "video_export", "render_run_video"),
-    ):
-        try:
-            mod = __import__(f"raceapp.{module_name}", fromlist=[attr])
-            avail[name] = callable(getattr(mod, attr, None))
-        except Exception:
-            avail[name] = False
-    return avail
 
 
 def _load_stage(stage: str, attr: str):
@@ -71,6 +51,8 @@ def run_pipeline(
       - "analytics_only": analytics only (ideal for official time / cone penalty / DNF edits)
       - "vision_only": vision -> cone_slam -> analytics
     """
+    if mode not in ("full", "fast", "vision_only", "analytics_only"):
+        raise ValueError(f"Unknown processing mode {mode!r}")
     event_path = Path(event_dir).resolve()
     if not event_path.is_dir():
         raise FileNotFoundError(f"Event directory not found: {event_path}")
@@ -181,6 +163,8 @@ def run_pipeline(
                     "elapsed_s": vis_dt,
                     "result": _compact_result(vis_res),
                 }
+                if vis_res.get("calibration", {}).get("qa", {}).get("status") == "no_active_runs":
+                    run_cone_slam = False
                 emit("vision", ranges["vision"][1], f"Cone mapping & clearance analysis complete ({vis_dt:.1f}s).")
             except Exception as exc:
                 vis_dt = round(time.perf_counter() - st0, 2)
@@ -192,6 +176,9 @@ def run_pipeline(
                     "elapsed_s": vis_dt,
                     "error": str(exc),
                 }
+                # A previous scan may be on disk even if this one never produced a single ray.
+                run_cone_slam = False
+                summary["stages"]["cone_slam"] = {"ok": False, "skipped": True, "reason": "vision failed"}
                 emit("vision", ranges["vision"][1], f"Vision warning (continuing with telemetry analytics): {exc}")
 
         if run_cone_slam:
@@ -204,12 +191,21 @@ def run_pipeline(
                     slam_res = slam_fn(event_path, progress_cb=make_stage_cb("cone_slam"))
                     slam_dt = round(time.perf_counter() - st0, 2)
                     summary["stage_timings_s"]["cone_slam"] = slam_dt
+                    reason = None
+                    if slam_res.get("status") == "skipped":
+                        reason = "Cone alignment skipped. " + slam_res["reason"].replace("_", " ")
+                    elif slam_res.get("qa", {}).get("vision_refresh") != "ok":
+                        reason = f"Cone map refresh failed. {slam_res.get('qa', {}).get('vision_refresh')}"
                     summary["stages"]["cone_slam"] = {
-                        "ok": True,
+                        "ok": reason is None,
+                        "skipped": slam_res.get("status") == "skipped",
                         "elapsed_s": slam_dt,
                         "result": _compact_result(slam_res),
                     }
-                    emit("cone_slam", ranges["cone_slam"][1], f"Cone-SLAM trajectory lock & re-timing complete ({slam_dt:.1f}s).")
+                    if reason:
+                        summary["warnings"].append(reason)
+                    emit("cone_slam", ranges["cone_slam"][1],
+                         reason or f"Cone-SLAM trajectory lock & re-timing complete ({slam_dt:.1f}s).")
                 except Exception as exc:
                     slam_dt = round(time.perf_counter() - st0, 2)
                     summary["stage_timings_s"]["cone_slam"] = slam_dt
@@ -240,12 +236,15 @@ def run_pipeline(
                 "elapsed_s": ana_dt,
                 "result": _compact_result(ana_res),
             }
+            if ana_res.get("runs") and not ana_res.get("has_cones") and not summary["warnings"]:
+                summary["warnings"].append("No verified cone map. Use full processing to include cone clearances.")
             emit("analytics", ranges["analytics"][1], f"Analytics & coaching bundle ready ({ana_dt:.1f}s).")
 
         total_dt = round(time.perf_counter() - t0, 2)
         summary["elapsed_s"] = total_dt
         summary["stage_timings_s"]["total"] = total_dt
         summary["ok"] = True
+        summary["degraded"] = bool(summary["warnings"])
 
         # Persist stage timings atomically for Paddock Diagnostics & race-day benchmarking
         try:
@@ -275,7 +274,8 @@ def run_pipeline(
         if v is not None:
             st_parts.append(f"{lbl} {v:.1f}s")
     breakdown = f" ({' · '.join(st_parts)})" if st_parts else ""
-    emit("done", 100.0, f"Processing complete in {summary['elapsed_s']:.1f}s{breakdown}.")
+    warning = " " + " ".join(summary["warnings"]) if summary["warnings"] else ""
+    emit("done", 100.0, f"Processing complete in {summary['elapsed_s']:.1f}s{breakdown}.{warning}")
     return summary
 
 
@@ -291,289 +291,3 @@ def _compact_result(val: Any) -> Any:
                 out[k] = f"<{len(v)} keys>"
         return out
     return str(val)[:200] if val is not None else None
-
-
-@dataclass
-class JobRecord:
-    job_id: str
-    event_id: str
-    event_name: str
-    mode: str
-    status: str = "queued"  # queued | running | done | error
-    stage: str = "queued"
-    progress: float = 0.0
-    message: str = "Queued…"
-    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    started_at: str | None = None
-    finished_at: str | None = None
-    result: dict[str, Any] | None = None
-    error: str | None = None
-    events: list[dict[str, Any]] = field(default_factory=list)
-    cond: threading.Condition = field(default_factory=threading.Condition, repr=False)
-
-    def snapshot(self) -> dict[str, Any]:
-        return {
-            "job_id": self.job_id,
-            "event_id": self.event_id,
-            "event_name": self.event_name,
-            "mode": self.mode,
-            "status": self.status,
-            "stage": self.stage,
-            "progress": round(self.progress, 1),
-            "message": self.message,
-            "created_at": self.created_at,
-            "started_at": self.started_at,
-            "finished_at": self.finished_at,
-            "result": self.result,
-            "error": self.error,
-            "log_count": len(self.events),
-        }
-
-    def push_event(self, ev_type: str, stage: str, progress: float, message: str, extra: dict[str, Any] | None = None) -> None:
-        with self.cond:
-            self.stage = stage
-            self.progress = progress
-            self.message = message
-            entry: dict[str, Any] = {
-                "seq": len(self.events) + 1,
-                "type": ev_type,
-                "status": self.status,
-                "stage": stage,
-                "progress": round(progress, 1),
-                "message": message,
-                "ts": datetime.now(timezone.utc).isoformat(),
-            }
-            if extra:
-                entry.update(extra)
-            self.events.append(entry)
-            self.cond.notify_all()
-
-
-class JobManager:
-    """Thread-safe background job runner with SSE event replay & live notification."""
-
-    def __init__(self, max_history: int = 50) -> None:
-        self._lock = threading.Lock()
-        self._jobs: dict[str, JobRecord] = {}
-        self._max_history = max_history
-
-    def list_jobs(self, event_id: str | None = None) -> list[dict[str, Any]]:
-        with self._lock:
-            jobs = list(self._jobs.values())
-        if event_id:
-            jobs = [j for j in jobs if j.event_id == event_id]
-        jobs.sort(key=lambda j: j.created_at, reverse=True)
-        return [j.snapshot() for j in jobs]
-
-    def get_job(self, job_id: str) -> JobRecord | None:
-        with self._lock:
-            return self._jobs.get(job_id)
-
-    def start_job(
-        self,
-        event_id: str,
-        event_dir: Path,
-        *,
-        mode: str = "full",
-        skip_vision: bool = False,
-        fast_mode: bool = False,
-        gate_overrides: dict[str, Any] | None = None,
-    ) -> JobRecord:
-        job_id = uuid.uuid4().hex[:12]
-        job = JobRecord(
-            job_id=job_id,
-            event_id=event_id,
-            event_name=event_dir.name,
-            mode=mode,
-        )
-        with self._lock:
-            self._jobs[job_id] = job
-            if len(self._jobs) > self._max_history:
-                oldest = sorted(self._jobs.values(), key=lambda j: j.created_at)[: len(self._jobs) - self._max_history]
-                for old in oldest:
-                    if old.status in ("done", "error"):
-                        self._jobs.pop(old.job_id, None)
-
-        job.push_event("progress", "queued", 0.0, f"Starting {mode} pipeline for {event_dir.name}…")
-
-        def worker() -> None:
-            job.status = "running"
-            job.started_at = datetime.now(timezone.utc).isoformat()
-            try:
-                res = run_pipeline(
-                    event_dir,
-                    mode=mode,
-                    skip_vision=skip_vision,
-                    fast_mode=fast_mode,
-                    gate_overrides=gate_overrides,
-                    progress_cb=lambda st, pct, msg: job.push_event("progress", st, pct, msg),
-                )
-                job.status = "done"
-                job.result = res
-                job.finished_at = datetime.now(timezone.utc).isoformat()
-                timings = res.get("stage_timings_s") or {}
-                parts = [
-                    f"{lbl} {timings[k]:.1f}s"
-                    for lbl, k in (("Tel", "telemetry"), ("Vis", "vision"), ("SLAM", "cone_slam"), ("Ana", "analytics"))
-                    if timings.get(k) is not None
-                ]
-                detail = f" ({' · '.join(parts)})" if parts else ""
-                job.push_event(
-                    "done",
-                    "done",
-                    100.0,
-                    f"Complete in {res.get('elapsed_s', 0):.1f}s{detail}",
-                    {"result": res, "stage_timings_s": timings},
-                )
-            except Exception as exc:
-                job.status = "error"
-                job.error = str(exc)
-                job.finished_at = datetime.now(timezone.utc).isoformat()
-                tb = traceback.format_exc()
-                job.push_event("error", job.stage, job.progress, f"Pipeline error: {exc}", {"error": str(exc), "traceback": tb[-1200:]})
-
-        t = threading.Thread(target=worker, name=f"raceapp-job-{job_id}", daemon=True)
-        t.start()
-        return job
-
-    def start_video_export_job(
-        self,
-        event_id: str,
-        event_dir: Path,
-        params: dict[str, Any],
-    ) -> JobRecord:
-        """Start an async MP4 video render job calling raceapp.video_export.render_run_video."""
-        job_id = uuid.uuid4().hex[:12]
-        layout = str(params.get("layout", "three_views"))
-        quality = str(params.get("quality", "master"))
-        run_id = str(params["run_id"])
-        raw_fps = params.get("fps")
-        fps_val = int(raw_fps) if raw_fps is not None else None
-        job = JobRecord(
-            job_id=job_id,
-            event_id=event_id,
-            event_name=event_dir.name,
-            mode=f"video_export:{layout}:{quality}",
-        )
-        with self._lock:
-            self._jobs[job_id] = job
-            if len(self._jobs) > self._max_history:
-                oldest = sorted(self._jobs.values(), key=lambda j: j.created_at)[: len(self._jobs) - self._max_history]
-                for old in oldest:
-                    if old.status in ("done", "error"):
-                        self._jobs.pop(old.job_id, None)
-
-        job.push_event("progress", "video_export", 0.0, f"Queued MP4 render ({layout} · {quality}) for {run_id}…")
-
-        def _progress_adapter(*args: Any, **kwargs: Any) -> None:
-            if len(args) >= 3:
-                st, raw_pct, msg = str(args[0]), args[1], str(args[2])
-            elif len(args) == 2:
-                st, raw_pct, msg = "video_export", args[0], str(args[1])
-            elif len(args) == 1:
-                st, raw_pct, msg = "video_export", 50.0, str(args[0])
-            else:
-                st = str(kwargs.get("stage", "video_export"))
-                raw_pct = kwargs.get("pct", kwargs.get("progress", 0.0))
-                msg = str(kwargs.get("msg", kwargs.get("message", "")))
-            try:
-                val = float(raw_pct)
-            except (TypeError, ValueError):
-                val = 0.0
-            pct = val * 100.0 if 0.0 < val < 1.0 else val
-            job.push_event("progress", st, max(0.0, min(99.5, pct)), msg)
-
-        def worker() -> None:
-            job.status = "running"
-            job.started_at = datetime.now(timezone.utc).isoformat()
-            try:
-                render_fn = _load_stage("video_export", "render_run_video")
-                res = render_fn(
-                    event_dir,
-                    run_id,
-                    layout=layout,
-                    compare_run_id=params.get("compare_run_id"),
-                    sync_gate_m=float(params.get("sync_gate_m", 0.0)),
-                    compare_sync=str(params.get("compare_sync", "ghost")),
-                    side_cameras=str(params.get("side_cameras", "auto")),
-                    units=str(params.get("units", "imperial")),
-                    segment_id=params.get("segment_id"),
-                    include_maps=bool(params.get("include_maps", True)),
-                    quality=quality,
-                    fps=fps_val,
-                    progress_cb=_progress_adapter,
-                )
-                filename = str(res.get("filename") or Path(res["output_path"]).name)
-                output_url = f"/api/events/{quote(event_id, safe='')}/exports/{quote(filename, safe='')}"
-                payload = {
-                    "output_url": output_url,
-                    "download_url": f"{output_url}?download=1",
-                    "filename": filename,
-                    "relpath": str(res.get("relpath", f"processed/raceapp/exports/{filename}")),
-                    "size_bytes": int(res.get("size_bytes", 0)),
-                    "duration_s": float(res.get("duration_s", 0.0)),
-                    "width": int(res.get("width", 0)),
-                    "height": int(res.get("height", 0)),
-                    "fps": int(res.get("fps", fps_val or (30 if quality == "fast_720p" else 36))),
-                    "layout": str(res.get("layout", layout)),
-                    "quality": str(res.get("quality", quality)),
-                    "units": str(res.get("units", params.get("units", "imperial"))),
-                }
-                job.status = "done"
-                job.result = payload
-                job.finished_at = datetime.now(timezone.utc).isoformat()
-                size_mb = payload["size_bytes"] / (1024 * 1024)
-                job.push_event(
-                    "done",
-                    "done",
-                    100.0,
-                    f"Rendered {filename} ({size_mb:.1f} MB, {payload['duration_s']:.1f}s)",
-                    {**payload, "result": payload},
-                )
-            except Exception as exc:
-                job.status = "error"
-                job.error = str(exc)
-                job.finished_at = datetime.now(timezone.utc).isoformat()
-                tb = traceback.format_exc()
-                job.push_event(
-                    "error",
-                    job.stage,
-                    job.progress,
-                    f"Video export failed: {exc}",
-                    {"error": str(exc), "traceback": tb[-1200:]},
-                )
-
-        t = threading.Thread(target=worker, name=f"raceapp-vid-{job_id}", daemon=True)
-        t.start()
-        return job
-
-    def iter_sse(self, job_id: str, heartbeat_s: float = 15.0):
-        """Yield SSE-formatted byte chunks for a job until completion."""
-        job = self.get_job(job_id)
-        if job is None:
-            yield f"event: error\ndata: {json.dumps({'error': 'Job not found'})}\n\n".encode("utf-8")
-            return
-
-        cursor = 0
-        while True:
-            with job.cond:
-                while cursor >= len(job.events) and job.status in ("queued", "running"):
-                    notified = job.cond.wait(timeout=heartbeat_s)
-                    if not notified:
-                        break
-                batch = job.events[cursor:]
-                cursor = len(job.events)
-                finished = job.status in ("done", "error")
-
-            if not batch:
-                if finished:
-                    break
-                yield b": keepalive\n\n"
-                continue
-
-            for ev in batch:
-                ev_type = ev.get("type", "progress")
-                payload = json.dumps(ev, allow_nan=False)
-                yield f"event: {ev_type}\ndata: {payload}\n\n".encode("utf-8")
-            if finished:
-                break

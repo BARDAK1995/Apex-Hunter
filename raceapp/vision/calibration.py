@@ -2,17 +2,17 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
-from typing import Any, Callable
+from dataclasses import dataclass
+from typing import Any
 
 import cv2
 import numpy as np
 from scipy.optimize import least_squares
 
 
-# 2024 Tesla Model 3 Long Range Highland dimensions (metres, body frame origin = longitudinal midpoint)
+# 2024 Tesla Model 3 RWD Highland dimensions (metres, body frame origin = longitudinal midpoint)
 MODEL3_SPECS: dict[str, Any] = {
-    "vehicle": "2024 Tesla Model 3 Long Range",
+    "vehicle": "2024 Tesla Model 3 RWD",
     "length_m": 4.720,
     "half_length_m": 2.360,
     "body_width_m": 1.849,
@@ -23,18 +23,46 @@ MODEL3_SPECS: dict[str, Any] = {
     "wheelbase_m": 2.875,
     "front_overhang_m": 0.854,
     "rear_overhang_m": 0.991,
+    "roll_center_m": 0.42,  # assumed effective pivot for camera lever arm and suspension visual
     "cone_base_half_m": 0.175,
+    "cone_height_m": .465,
     "cameras": {
         "front": {"x_m": 0.35, "y_m": 0.0, "z_m": 1.28, "hfov_deg": 48.5, "yaw_deg": 0.0, "pitch_deg": -0.5},
-        "left_pillar": {"x_m": 0.05, "y_m": -0.76, "z_m": 1.25, "hfov_deg": 78.0, "yaw_deg": -68.0, "pitch_deg": -10.0},
-        "right_pillar": {"x_m": 0.05, "y_m": 0.76, "z_m": 1.25, "hfov_deg": 78.0, "yaw_deg": 68.0, "pitch_deg": -10.0},
-        "left_repeater": {"x_m": 0.95, "y_m": -0.92, "z_m": 0.84, "hfov_deg": 68.0, "yaw_deg": -155.0, "pitch_deg": -4.0},
-        "right_repeater": {"x_m": 0.95, "y_m": 0.92, "z_m": 0.84, "hfov_deg": 68.0, "yaw_deg": 155.0, "pitch_deg": -4.0},
-        "back": {"x_m": -2.32, "y_m": 0.0, "z_m": 0.95, "hfov_deg": 140.0, "yaw_deg": 180.0, "pitch_deg": -14.0},
+        "left_pillar": {"x_m": -.13, "y_m": -.79, "z_m": 1.26},
+        "right_pillar": {"x_m": -.13, "y_m": .79, "z_m": 1.26},
+        "left_repeater": {"x_m": .94, "y_m": -.92, "z_m": .78},
+        "right_repeater": {"x_m": .94, "y_m": .92, "z_m": .78},
+        "back": {"x_m": -2.32, "y_m": 0.0, "z_m": 0.95, "hfov_deg": 140.0, "yaw_deg": 180.0, "pitch_deg": float(np.rad2deg(-.58))},
     },
 }
 
-# HW4 equidistant fisheye rear lens calibration, verified on two events (1448x938 native)
+def level_ray(mount, u, v, roll, pitch):
+    """Unit ray (forward, right, down) from a mounted fisheye in the level car frame."""
+    f, yaw, tilt, bank, k = (mount[key] for key in ("focal_px", "yaw_deg", "pitch_deg", "bank_deg", "k"))
+    width, height = mount["image_size_px"]
+    yaw, tilt, bank = np.deg2rad([yaw, tilt, bank])
+    x, y = (u - 0.5 * width) / f, (v - 0.5 * height) / f
+    r = np.hypot(x, y)
+    angle = r * (1.0 + k * r * r)
+    s = np.sin(angle) / np.maximum(r, 1.0e-9)
+    right, down, z = x * s, y * s, np.cos(angle)
+    right, down = right * np.cos(bank) - down * np.sin(bank), right * np.sin(bank) + down * np.cos(bank)
+    fwd, down = z * np.cos(tilt) + down * np.sin(tilt), down * np.cos(tilt) - z * np.sin(tilt)
+    fwd, right = fwd * np.cos(yaw) - right * np.sin(yaw), fwd * np.sin(yaw) + right * np.cos(yaw)
+    return level_mount(fwd, right, down, roll, pitch)
+
+
+def level_mount(fwd, right, down, roll, pitch):
+    """Rotate a camera ray or lever arm about the vehicle’s suspension axes."""
+    right, down = right * np.cos(roll) - down * np.sin(roll), down * np.cos(roll) + right * np.sin(roll)
+    return fwd * np.cos(pitch) + down * np.sin(pitch), right, down * np.cos(pitch) - fwd * np.sin(pitch)
+
+
+# HW4 front ray model. Pixel radius r is in image widths. Calibrated from
+# on-course rotational flow and ground expansion, not manufacturer intrinsics.
+FRONT_LENS = {"focal_widths": 1.29, "undistort": (.26, .12)}
+
+# HW4 equidistant fisheye rear lens calibration (1448x938 native), verified at two venues
 BACK_LENS_DEFAULT: dict[str, Any] = {
     "camera": "back",
     "projection": "equidistant",
@@ -42,7 +70,7 @@ BACK_LENS_DEFAULT: dict[str, Any] = {
     "center_px": [724.0, 469.0],
     "focal_length_px": 459.027379,
     "rectified_horizontal_fov_deg": 120.0,
-    "source": "HW4 Model 3 verified equidistant model (two events <0.56 px error)",
+    "source": "HW4 Model 3 verified equidistant model (two venues, <0.56 px error)",
 }
 
 # Canonical aspect ratio of Tesla HW4 dashcam streams (2896/1876 = 1448/938 = 1.54371)
@@ -51,204 +79,166 @@ HW4_ASPECT = 2896.0 / 1876.0
 
 @dataclass
 class FrontGroundModel:
-    """Resolution-independent flat-ground camera projection with dynamic pitch/roll compensation.
+    """Ground ray in metres, forward/right from the car centre.
 
-    Image coordinates are normalized: un = u / W in [0, 1], vn = v / H in [0, 1].
-    Body coordinates: +x forward from vehicle longitudinal midpoint, +y right.
+    Tilt in radians. Roll is positive right-down, pitch positive nose-up.
+    Mount angles include the fixed error between camera and vehicle axes.
     """
-
-    u0_n: float = 0.500
-    vh0_n: float = 0.491
-    depth_n: float = 2.36
-    lateral_n: float = 1.98
-    k_pitch: float = 0.0
-    k_roll: float = 0.0
-    x_cam_m: float = 0.35
+    height_m: float = MODEL3_SPECS["cameras"]["front"]["z_m"]
+    pitch_rad: float = -.0174
+    bank_rad: float = .024
+    yaw_rad: float = 0.
+    x_cam_m: float = MODEL3_SPECS["cameras"]["front"]["x_m"]
     method: str = "hw4_prior"
 
-    @property
-    def cam_height_eff_m(self) -> float:
-        return self.lateral_n / HW4_ASPECT
+    def frame(self, roll, pitch):
+        # The centre of the lens moves with the sprung body. No decorative
+        # exaggeration belongs here or in the clearances.
+        lever = self.height_m - MODEL3_SPECS["roll_center_m"]
+        z = lever*np.cos(roll)
+        x = self.x_cam_m*np.cos(pitch)-z*np.sin(pitch)
+        y = lever*np.sin(roll)
+        h = MODEL3_SPECS["roll_center_m"] + z*np.cos(pitch)+self.x_cam_m*np.sin(pitch)
+        return x,y,h
 
-    def horizon_v(self, un: float | np.ndarray, lat_g: float = 0.0, lon_g: float = 0.0) -> float | np.ndarray:
-        return self.vh0_n + self.k_pitch * lon_g + self.k_roll * lat_g * (un - self.u0_n)
+    def ground(self, u, v, roll=0., pitch=0.):
+        x,y = u-.5,(v-.5)/HW4_ASPECT
+        scale = ray_scale(x*x+y*y)
+        bank, tilt = self.bank_rad-roll,self.pitch_rad+pitch
+        right = (x*np.cos(bank)+y*np.sin(bank))*scale
+        down = (y*np.cos(bank)-x*np.sin(bank))*scale
+        fwd = np.cos(tilt)+down*np.sin(tilt)
+        vertical = down*np.cos(tilt)-np.sin(tilt)
+        cx,cy,height = self.frame(roll,pitch)
+        depth = height/np.maximum(.001,vertical)
+        c,s = np.cos(self.yaw_rad),np.sin(self.yaw_rad)
+        return cx+depth*(c*fwd-s*right),cy+depth*(s*fwd+c*right),depth*scale/HW4_ASPECT
 
-    def project_to_body(
-        self,
-        un: float,
-        vn: float,
-        lat_g: float = 0.0,
-        lon_g: float = 0.0,
-        min_dv: float = 0.032,
-        max_dv: float = 0.46,
-    ) -> tuple[float, float] | None:
-        dv = float(vn - self.horizon_v(un, lat_g, lon_g))
-        if not (min_dv < dv < max_dv):
-            return None
-        x_b = self.x_cam_m + self.depth_n / dv
-        y_b = self.lateral_n * (un - self.u0_n) / dv
-        return x_b, y_b
+    def project_body_to_image(self, xb, yb, roll=0., pitch=0.):
+        """Inverse projection to normalised source coordinates, including lens distortion."""
+        cx,cy,height = self.frame(roll,pitch)
+        c,s = np.cos(self.yaw_rad),np.sin(self.yaw_rad)
+        fwd = (xb-cx)*c+(yb-cy)*s
+        right = (yb-cy)*c-(xb-cx)*s
+        bank,tilt = self.bank_rad-roll,self.pitch_rad+pitch
+        down = height*np.cos(tilt)+fwd*np.sin(tilt)
+        depth = fwd*np.cos(tilt)-height*np.sin(tilt)
+        x = (right*np.cos(bank)-down*np.sin(bank))/np.maximum(depth,.01)
+        y = (right*np.sin(bank)+down*np.cos(bank))/np.maximum(depth,.01)
+        u, v = self.ray_to_image(x, y)
+        return u, v, depth>0.
 
-    def project_to_body_vec(
-        self,
-        un: np.ndarray,
-        vn: np.ndarray,
-        lat_g: np.ndarray | float = 0.0,
-        lon_g: np.ndarray | float = 0.0,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        dv = vn - self.horizon_v(un, lat_g, lon_g)
-        valid = (dv > 0.032) & (dv < 0.46)
-        safe_dv = np.where(valid, dv, 1.0)
-        x_b = self.x_cam_m + self.depth_n / safe_dv
-        y_b = self.lateral_n * (un - self.u0_n) / safe_dv
-        return x_b, y_b, valid
+    @staticmethod
+    def ray_to_image(x, y):
+        """Distort rectilinear right/down slopes into normalized HW4 front pixels."""
+        r2 = x*x+y*y
+        scale = FRONT_LENS["focal_widths"]
+        for _ in range(10):
+            scale = 1./ray_scale(r2*scale*scale)
+        return .5+x*scale, .5+y*scale*HW4_ASPECT
 
-    def project_body_to_image(
-        self,
-        x_b: float,
-        y_b: float,
-        lat_g: float = 0.0,
-        lon_g: float = 0.0,
-    ) -> tuple[float, float] | None:
-        fwd = x_b - self.x_cam_m
-        if fwd <= 0.5:
-            return None
-        dv = self.depth_n / fwd
-        un = self.u0_n + (y_b * dv) / self.lateral_n
-        vn = float(self.horizon_v(un, lat_g, lon_g)) + dv
-        if not (-0.05 <= un <= 1.05 and 0.0 <= vn <= 1.05):
-            return None
-        return float(un), float(vn)
+    def to_dict(self):
+        return dict(method=self.method,**FRONT_LENS,**{k:round(float(v),7)
+                    for k,v in vars(self).items() if k!="method"})
 
-    def est_height_m(self, h_n: float, un: float, vn: float, lat_g: float = 0.0, lon_g: float = 0.0) -> float:
-        dv = float(vn - self.horizon_v(un, lat_g, lon_g))
-        if dv <= 0.015:
-            return 0.0
-        return float((h_n / dv) * self.cam_height_eff_m)
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "u0_n": round(float(self.u0_n), 5),
-            "vh0_n": round(float(self.vh0_n), 5),
-            "depth_n": round(float(self.depth_n), 4),
-            "lateral_n": round(float(self.lateral_n), 4),
-            "k_pitch": round(float(self.k_pitch), 5),
-            "k_roll": round(float(self.k_roll), 5),
-            "x_cam_m": round(float(self.x_cam_m), 3),
-            "cam_height_eff_m": round(float(self.cam_height_eff_m), 3),
-            "method": self.method,
-        }
+def ray_scale(radius_squared):
+    k1,k2 = FRONT_LENS["undistort"]
+    return (1.+radius_squared*(k1+k2*radius_squared))/FRONT_LENS["focal_widths"]
+
+
+# Single field profile for this car in mirrored (right-looking) coordinates.
+# CrazyTaxiway paired passes, disjoint runs for validation. Near-field only.
+SIDE_PROFILE = {
+    "image_size_px": (724, 469),
+    "focal_px": 503.842233,
+    "k": .086290429,
+    # yaw, pitch and bank in degrees, then silhouette foot offset in box heights
+    "mounts": {
+        "left_pillar": (71.3398946, -4.8928844, .11795, .122),
+        "right_pillar": (70.6939549, -4.9026518, -1.09073, .121),
+        "left_repeater": (141.015598, -3.3466724, .58793, .080),
+        "right_repeater": (140.475047, -3.4363222, -.72887, .060),
+    },
+}
+
+
+def side_mount(camera):
+    yaw, pitch, bank, _ = SIDE_PROFILE["mounts"][camera]
+    return dict(image_size_px=SIDE_PROFILE["image_size_px"], focal_px=SIDE_PROFILE["focal_px"],
+                yaw_deg=yaw, pitch_deg=pitch, bank_deg=bank, k=SIDE_PROFILE["k"])
+
+
+def side_origin(camera, roll, pitch):
+    """Lever arm in the mirrored frame. Pass mirrored roll, as for level_ray."""
+    pose = MODEL3_SPECS["cameras"][camera]
+    pivot = MODEL3_SPECS["roll_center_m"]
+    x, y, down = level_mount(pose["x_m"], abs(pose["y_m"]), pivot - pose["z_m"], roll, pitch)
+    return x, y, pivot - down
 
 
 @dataclass
 class SideGroundModel:
-    """Planar ground homography mapping normalized side-camera pixels (un, vn) to body (x_b, y_b)."""
-
     camera: str
-    side: str  # "left" or "right"
-    H_img_to_body: np.ndarray  # 3x3 homography: [un, vn, 1]^T -> [x_b, y_b, 1]^T
+    foot_fraction: float
     calibrated: bool = False
-    method: str = "hw4_nominal_prior"
-    inliers: int = 0
-    total_pairs: int = 0
     median_err_m: float | None = None
+    prior_err_m: float | None = None
+    train_pairs: int = 0
+    heldout_pairs: int = 0
 
-    def project_to_body(self, un: float, vn: float) -> tuple[float, float] | None:
-        H = self.H_img_to_body
-        w = float(H[2, 0] * un + H[2, 1] * vn + H[2, 2])
-        if abs(w) < 1e-8:
-            return None
-        inv_w = 1.0 / w
-        x_b = float(H[0, 0] * un + H[0, 1] * vn + H[0, 2]) * inv_w
-        y_b = float(H[1, 0] * un + H[1, 1] * vn + H[1, 2]) * inv_w
-        # Strict physical ground bounds for side cameras
-        if self.side == "left" and not (-12.0 <= y_b <= -0.70):
-            return None
-        if self.side == "right" and not (0.70 <= y_b <= 12.0):
-            return None
-        if "repeater" in self.camera and not (-14.0 <= x_b <= 2.5):
-            return None
-        if "pillar" in self.camera and not (-3.5 <= x_b <= 14.0):
-            return None
-        return x_b, y_b
+    @property
+    def side(self):
+        return self.camera.split("_")[0]
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "camera": self.camera,
-            "side": self.side,
-            "calibrated": bool(self.calibrated),
-            "method": self.method,
-            "inliers": int(self.inliers),
-            "total_pairs": int(self.total_pairs),
-            "median_err_m": None if self.median_err_m is None else round(float(self.median_err_m), 3),
-            "H_img_to_body": [[round(float(v), 6) for v in row] for row in self.H_img_to_body],
-        }
+    def project(self, u, v, height, roll, pitch):
+        """Intersect the foot with the pavement and measure the tip at the same range."""
+        sign = -1 if self.side == "left" else 1
+        mount = side_mount(self.camera)
+        w, h = mount["image_size_px"]
+        x0, y0, z0 = side_origin(self.camera, sign * roll, pitch)
+        col = (.5 + sign * (u - .5)) * w
+        a, b, c = level_ray(mount, col, (v - self.foot_fraction * height) * h, sign * roll, pitch)
+        depth = z0 / np.maximum(.001, c)
+        at, bt, ct = level_ray(mount, col, (v - height) * h, sign * roll, pitch)
+        rise = z0 - ct * depth * np.hypot(a, b) / np.maximum(.001, np.hypot(at, bt))
+        return x0 + a * depth, sign * (y0 + b * depth), rise
+
+    def to_dict(self):
+        m = side_mount(self.camera)
+        return dict(camera=self.camera, side=self.side, method="attitude_corrected_rays",
+                    lens=dict(focal_widths=m["focal_px"]/m["image_size_px"][0],
+                              yaw_abs_deg=m["yaw_deg"], pitch_deg=m["pitch_deg"],
+                              bank_mirrored_deg=m["bank_deg"], k3=m["k"], foot_fraction=self.foot_fraction),
+                    calibrated=self.calibrated, train_pairs=self.train_pairs, heldout_pairs=self.heldout_pairs,
+                    median_err_m=self.median_err_m, prior_err_m=self.prior_err_m)
 
 
 def build_nominal_side_model(camera: str) -> SideGroundModel:
-    """Analytical pinhole-to-ground homography from Model 3 HW4 nominal mounting geometry."""
-    spec = MODEL3_SPECS["cameras"][camera]
-    side = "left" if camera.startswith("left") else "right"
-    x_c, y_c, z_c = float(spec["x_m"]), float(spec["y_m"]), float(spec["z_m"])
-    yaw = math.radians(float(spec["yaw_deg"]))  # 0=forward (+x), +CW right (+y)
-    pitch = math.radians(float(spec["pitch_deg"]))  # negative = looking downward
-    hfov = math.radians(float(spec["hfov_deg"]))
-
-    # Normalized image intrinsics (un in [0,1], vn in [0,1])
-    fx = 0.5 / math.tan(hfov / 2.0)
-    fy = fx * HW4_ASPECT
-    cx, cy = 0.5, 0.5
-    K = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=float)
-
-    # Camera axes expressed in vehicle body frame (+x fwd, +y right, +z up)
-    # Camera forward (Z_cam), camera right (X_cam), camera down (Y_cam)
-    fwd = np.array([math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch)])
-    right = np.array([-math.sin(yaw), math.cos(yaw), 0.0])
-    down = np.cross(fwd, right)
-    # Ensure down points toward -z_body (ground)
-    if down[2] > 0:
-        down = -down
-        right = np.cross(down, fwd)
-    R_cam_from_body = np.vstack([right, down, fwd])  # rows are X_cam, Y_cam, Z_cam in body coords
-    t_body = np.array([x_c, y_c, z_c])
-
-    # Ground plane is z_body = 0: P_cam = R * ([x_b, y_b, 0]^T - t_body)
-    H_body_to_img = K @ np.column_stack([R_cam_from_body[:, 0], R_cam_from_body[:, 1], -R_cam_from_body @ t_body])
-    H_img_to_body = np.linalg.inv(H_body_to_img)
-    H_img_to_body /= H_img_to_body[2, 2]
-    return SideGroundModel(
-        camera=camera,
-        side=side,
-        H_img_to_body=H_img_to_body,
-        calibrated=False,
-        method="hw4_nominal_prior",
-    )
+    return SideGroundModel(camera, SIDE_PROFILE["mounts"][camera][-1])
 
 
-def is_car_body_pixel(camera: str, un: float, vn: float) -> bool:
-    """Return True if normalized image point falls on the Tesla's own visible body panel / vignette."""
-    if camera == "front":
-        return vn > 0.875 or vn < 0.30
-    if camera == "left_repeater":
-        # Left door / rear quarter panel occupies left edge widening toward bottom-left
-        body_u = 0.08 + max(0.0, vn - 0.35) * 0.36
-        return un < body_u or vn < 0.36 or vn > 0.96
-    if camera == "right_repeater":
-        body_u = 0.92 - max(0.0, vn - 0.35) * 0.36
-        return un > body_u or vn < 0.36 or vn > 0.96
-    if camera == "left_pillar":
-        # Bottom-right corner shows mirror/fender housing + dark B-pillar vignette
-        if vn > 0.78 and un > 0.72 + (1.0 - vn) * 0.65:
-            return True
-        return vn < 0.36 or vn > 0.985
-    if camera == "right_pillar":
-        # Bottom-left corner shows mirror/fender housing + dark B-pillar vignette
-        if vn > 0.78 and un < 0.28 - (1.0 - vn) * 0.65:
-            return True
-        return vn < 0.36 or vn > 0.985
-    if camera == "back":
-        return vn > 0.82 or vn < 0.22
-    return False
+_REPEATER_EDGE = {
+    "right_repeater": (.041,.042,.043,.053,.063,.079),
+    "left_repeater":  (.052,.052,.054,.061,.073,.089),
+}
+_REPEATER_ROWS = (.36,.52,.626,.735,.836,.96)
+
+
+def is_car_body_pixel(camera, un, vn):
+    """Single scalar/array exclusion mask for detection and base validation."""
+    if camera in _REPEATER_EDGE:
+        margin = np.interp(vn,_REPEATER_ROWS,_REPEATER_EDGE[camera])
+        edge = un if camera.startswith("left") else 1.-un
+        return (edge<margin)|(vn<.36)|(vn>.96)
+    if camera in ("left_pillar","right_pillar"):
+        side = 1.-un if camera.startswith("left") else un
+        return ((vn>.78)&(side<.28-(1.-vn)*.65))|(vn<.36)|(vn>.985)
+    if camera=="front":
+        return (vn>.875)|(vn<.30)
+    if camera=="back":
+        return (vn>.82)|(vn<.22)
+    return np.zeros_like(un,dtype=bool)
 
 
 def estimate_front_foe(frame_pairs: list[tuple[np.ndarray, np.ndarray]]) -> tuple[float, float, int] | None:
@@ -326,11 +316,10 @@ def estimate_front_foe(frame_pairs: list[tuple[np.ndarray, np.ndarray]]) -> tupl
 def _build_local_odometry(traj: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Build smooth continuous local odometry (x_odom, y_odom) per sample without GPS jumps."""
     t = traj["t_s"]
-    h = traj["heading_rad"]
+    h = traj["heading_rad"] + traj.get("sideslip_rad",0.)
     v = np.maximum(0.0, traj["speed_mps"])
     gap = traj["is_gap_after"]
     fwd = np.column_stack([np.sin(h), np.cos(h)])
-    right = np.column_stack([np.cos(h), -np.sin(h)])
     odom = np.zeros((len(t), 2), dtype=float)
     seg_id = np.zeros(len(t), dtype=np.int32)
     cur_seg = 0
@@ -347,332 +336,143 @@ def _build_local_odometry(traj: dict[str, np.ndarray]) -> tuple[np.ndarray, np.n
     return odom, fwd, seg_id
 
 
-def _track_for_calibration(
-    samples: list[dict[str, Any]],
-    model: FrontGroundModel,
-) -> list[list[dict[str, Any]]]:
-    """Track stationary front cone candidates in local odometry frame for calibration."""
-    active: list[list[dict[str, Any]]] = []
-    done: list[list[dict[str, Any]]] = []
+def front_tracks(samples, model):
+    """Associate upright bases in local odometry, one observation per image.
 
-    for s in samples:
-        t = s["t_s"]
-        seg = s["seg_id"]
+    Use the same rays for fitting and mapping. A track ends at a packet gap,
+    and a change in the number of visible neighbours cannot merge base IDs.
+    """
+    from scipy.optimize import linear_sum_assignment
+    active,done = [],[]
+    for frame in samples:
+        t = frame["t_s"]
         keep = []
         for tr in active:
-            if t - tr[-1]["t_s"] <= 0.35 and tr[-1]["seg_id"] == seg:
+            if t-tr[-1]["t_s"]<=.4 and tr[-1]["seg_id"]==frame["seg_id"]:
                 keep.append(tr)
             else:
                 done.append(tr)
         active = keep
-
-        fwd = s["fwd"]
-        right = s["right"]
-        odom = s["odom"]
-        fx, fy = float(fwd[0]), float(fwd[1])
-        rx, ry = float(right[0]), float(right[1])
-        ox0, oy0 = float(odom[0]), float(odom[1])
-        lat_g = s["lat_g"]
-        lon_g = s["lon_g"]
+        boxes = [b for b in frame["boxes"] if not b.get("is_pointer") and .012<=b["un"]<=.988]
+        if not boxes:
+            continue
+        u,v,ht = np.array([(b["un"],b["vn"],b["hn"]) for b in boxes]).T
+        roll,pitch = frame["roll_rad"],frame["pitch_rad"]
+        x,y,scale = model.ground(u,v,roll,pitch)
+        height = scale*ht
+        cx,cy,_ = model.frame(roll,pitch)
+        ray = np.arctan2(y-cy,x-cx)
+        # The base of a lying pointer sometimes segments as a second
+        # vertical blob. The ground-ray scale separates these low fragments
+        # from upright and tall timing markers even when their boxes touch.
+        valid = (x>=2.4)&(x<=37.)&(height>=.68*MODEL3_SPECS["cone_height_m"])&(height<=1.05)
         obs = []
-        for b in s["boxes"]:
-            if b.get("is_pointer"):
-                continue
-            un, vn, hn = b["un"], b["vn"], b["hn"]
-            if not (0.02 < un < 0.98):
-                continue
-            proj = model.project_to_body(un, vn, lat_g=lat_g, lon_g=lon_g, min_dv=0.085, max_dv=0.42)
-            if proj is None:
-                continue
-            x_b, y_b = proj
-            if not (3.0 <= x_b <= 24.0 and abs(y_b) <= 15.0):
-                continue
-            h_est = model.est_height_m(hn, un, vn, lat_g=lat_g, lon_g=lon_g)
-            if not (0.20 <= h_est <= 1.05):
-                continue
-            px = ox0 + fx * x_b + rx * y_b
-            py = oy0 + fy * x_b + ry * y_b
-            obs.append(
-                {
-                    "t_s": t,
-                    "seg_id": seg,
-                    "fwd": fwd,
-                    "right": right,
-                    "odom": odom,
-                    "lat_g": lat_g,
-                    "lon_g": lon_g,
-                    "un": un,
-                    "vn": vn,
-                    "hn": hn,
-                    "ox": px,
-                    "oy": py,
-                }
-            )
+        for i in np.flatnonzero(valid):
+            delta = frame["fwd"]*x[i]+frame["right"]*y[i]
+            ox,oy = frame["odom"]+delta
+            wx,wy = frame["world"]+delta
+            b = boxes[i]
+            obs.append(dict(b,t_s=t,sample_idx=frame["sample_idx"],
+                  sample_t_s=frame["sample_t_s"],dt_to_sample=frame["dt_to_sample"],
+                  dpsi_to_sample=frame["dpsi_to_sample"],speed_mps=frame["speed_mps"],
+                  pts_s=frame["pts_s"],relpath=frame["relpath"],seg_id=frame["seg_id"],
+                  heading_rad=frame["heading_rad"],roll_rad=roll,pitch_rad=pitch,
+                  fwd=frame["fwd"],right=frame["right"],odom=frame["odom"],
+                  x_b=x[i],y_b=y[i],ray_rad=ray[i],range_m=math.hypot(x[i],y[i]),
+                  ox=ox,oy=oy,wx=wx,wy=wy))
+        if not obs:
+            continue
+        taken = set()
+        if active:
+            last = [tr[-1] for tr in active]
+            dx = np.array([[o["ox"],o["oy"]] for o in last])[:,None,:]-np.array([[o["ox"],o["oy"]] for o in obs])
+            ranges = np.array([o["range_m"] for o in last])[:,None]
+            longitudinal = dx@frame["fwd"]
+            transverse = dx@frame["right"]
+            # Depth is much noisier than image bearing. Gate on these separately,
+            # allowing perspective range errors along the original sight line.
+            off = np.array([o["y_b"]/o["x_b"] for o in obs])
+            cost = np.hypot(longitudinal/(.50+.0035*ranges**2),
+                            (transverse-off*longitudinal)/(.28+.011*ranges))
+            for i,j in zip(*linear_sum_assignment(np.where(cost<1.,cost,1.e4))):
+                if cost[i,j]<1.:
+                    active[i].append(obs[j])
+                    taken.add(j)
+        active.extend([o] for j,o in enumerate(obs) if j not in taken)
+    return done+active
 
-        choices = []
-        for i, tr in enumerate(active):
-            last = tr[-1]
-            lx, ly = last["ox"], last["oy"]
-            for j, o in enumerate(obs):
-                dx = lx - o["ox"]
-                dy = ly - o["oy"]
-                if abs(dx) < 1.65 and abs(dy) < 1.65:
-                    dist = math.hypot(dx, dy)
-                    if dist < 1.65:
-                        choices.append((dist, i, j))
-        used_tr, used_obs = set(), set()
-        for _, i, j in sorted(choices):
-            if i not in used_tr and j not in used_obs:
-                active[i].append(obs[j])
-                used_tr.add(i)
-                used_obs.add(j)
-        for j, o in enumerate(obs):
-            if j not in used_obs:
-                active.append([o])
 
-    all_tracks = done + active
+def _track_for_calibration(samples, model):
     good = []
-    for tr in all_tracks:
-        if len(tr) < 4:
+    for tr in front_tracks(samples,model):
+        tr = [o for o in tr if o["x_b"]<23.]
+        if len(tr)<4 or tr[-1]["t_s"]-tr[0]["t_s"]<.28:
             continue
-        if tr[-1]["t_s"] - tr[0]["t_s"] < 0.28:
-            continue
-        o0 = tr[0]["odom"]
-        o1 = tr[-1]["odom"]
-        travel = math.hypot(float(o1[0] - o0[0]), float(o1[1] - o0[1]))
-        vns = [o["vn"] for o in tr]
-        if travel >= 3.0 and (max(vns) - min(vns)) >= 0.032:
+        if np.linalg.norm(tr[-1]["odom"]-tr[0]["odom"])>=3. and np.ptp([o["vn"] for o in tr])>=.032:
             good.append(tr)
     return good
 
 
-def _track_drift_m(tr: list[dict[str, Any]], model: FrontGroundModel, mirror_lateral: bool = False, car_only: bool = False) -> float:
-    pts = []
-    for o in tr:
-        if car_only:
-            pts.append(o["odom"])
-            continue
-        dv = float(o["vn"] - model.horizon_v(o["un"], o["lat_g"], o["lon_g"]))
-        if dv <= 0.02:
-            return 9.9
-        x_b = model.x_cam_m + model.depth_n / dv
-        y_b = model.lateral_n * (o["un"] - model.u0_n) / dv
-        if mirror_lateral:
-            y_b = -y_b
-        pts.append(o["odom"] + o["fwd"] * x_b + o["right"] * y_b)
-    arr = np.asarray(pts)
-    med = np.median(arr, axis=0)
-    return float(np.linalg.norm(arr - med, axis=1).max())
+def _stationary_fit(tracks, prior):
+    lengths = np.array(list(map(len,tracks)))
+    starts = np.r_[0,np.cumsum(lengths)[:-1]]
+    observations = [o for tr in tracks for o in tr]
+    def vec(key):
+        return np.array([o[key] for o in observations])
+    fwd,right,base = vec("fwd"),vec("right"),vec("odom")
+    u,v,roll,pitch = map(vec,("un","vn","roll_rad","pitch_rad"))
+    sx = .08+.0016*vec("x_b")**2
+    sy = .045+.004*vec("x_b")
+    w = 1./sx[:,None]**2
+    total = np.add.reduceat(w,starts)
+    p0 = np.array([prior.height_m,prior.pitch_rad,prior.bank_rad,prior.yaw_rad])
+    tolerance = np.array([.04,.006,.007,.005])
+    def residual(z):
+        model = FrontGroundModel(*(p0+tolerance*z))
+        xb,yb,_ = model.ground(u,v,roll,pitch)
+        xy = base+fwd*xb[:,None]+right*yb[:,None]
+        means = np.add.reduceat(xy*w,starts,axis=0)/total
+        delta = xy-np.repeat(means,lengths,axis=0)
+        return np.r_[np.sum(delta*fwd,axis=1)/sx,np.sum(delta*right,axis=1)/sy,z]
+    result = least_squares(residual,np.zeros(4),bounds=(-3.,3.),loss="soft_l1",max_nfev=40)
+    if not result.success:
+        return prior
+    return FrontGroundModel(*(p0+tolerance*result.x),method="tilt_corrected_ground_rays")
+
+
+def _track_drift_m(tr,model,mirror_lateral=False,car_only=False):
+    pts = np.array([o["odom"] for o in tr])
+    if not car_only:
+        xb,yb,_ = model.ground(*(np.array([o[key] for o in tr])
+                                 for key in ("un","vn","roll_rad","pitch_rad")))
+        pts += np.array([o["fwd"] for o in tr])*xb[:,None]
+        pts += np.array([o["right"] for o in tr])*yb[:,None]*(-1 if mirror_lateral else 1)
+    return float(np.linalg.norm(pts-np.median(pts,axis=0),axis=1).max())
 
 
 def calibrate_front_camera(
     run_samples: dict[str, list[dict[str, Any]]],
     foe_prior: tuple[float, float, int] | None = None,
 ) -> tuple[FrontGroundModel, dict[str, Any]]:
-    """Self-calibrate front ground-plane projection + dynamic pitch/roll from stationary cone tracks.
+    """Refine only camera mounting parameters using near, stationary tracks.
 
-    Works with N >= 1 runs; gracefully regularizes toward Model 3 HW4 priors when tracks are scarce.
+    Keep alternating runs completely out of the fit. Evaluate both models
+    on the exact same frozen tracks. The focus of expansion is reported as
+    a diagnostic, since it shifts with lateral velocity.
     """
     prior = FrontGroundModel()
-    if foe_prior is not None:
-        prior.u0_n = float(np.clip(foe_prior[0], 0.455, 0.545))
-        prior.vh0_n = float(np.clip(foe_prior[1], 0.435, 0.540))
-
-    run_ids = sorted(run_samples.keys())
-    if not run_ids:
-        return prior, {"status": "prior_only", "train_tracks": 0, "heldout_tracks": 0}
-
-    # Split runs for honest held-out validation when >= 2 runs exist
-    if len(run_ids) >= 2:
-        train_ids = run_ids[::2]
-        val_ids = [r for r in run_ids if r not in train_ids]
-    else:
-        train_ids = run_ids
-        val_ids = []
-
-    model = FrontGroundModel(
-        u0_n=prior.u0_n,
-        vh0_n=prior.vh0_n,
-        depth_n=prior.depth_n,
-        lateral_n=prior.lateral_n,
-        x_cam_m=prior.x_cam_m,
-        method="hw4_prior",
-    )
-
-    train_tracks: list[list[dict[str, Any]]] = []
-    for _em in range(2):
-        train_tracks = [tr for rid in train_ids for tr in _track_for_calibration(run_samples[rid], model)]
-        if len(train_tracks) < 6:
-            # If half-split had too few tracks, pool all runs before giving up
-            if val_ids:
-                train_tracks = [tr for rid in run_ids for tr in _track_for_calibration(run_samples[rid], model)]
-                val_ids = []
-            if len(train_tracks) < 5:
-                return model, {
-                    "status": "prior_fallback",
-                    "train_tracks": len(train_tracks),
-                    "heldout_tracks": 0,
-                    "foe_uv": None if foe_prior is None else [round(foe_prior[0], 4), round(foe_prior[1], 4)],
-                }
-
-        # Pre-pack train_tracks ONCE per EM iteration for fast vectorized 23-grid IRLS
-        seg_lens = np.array([len(tr) for tr in train_tracks], dtype=np.int32)
-        seg_starts = np.empty(len(train_tracks), dtype=np.int32)
-        seg_starts[0] = 0
-        if len(train_tracks) > 1:
-            np.cumsum(seg_lens[:-1], out=seg_starts[1:])
-        flat_obs = [o for tr in train_tracks for o in tr]
-        tr_vn = np.array([o["vn"] for o in flat_obs], dtype=float)
-        tr_du = np.array([o["un"] - model.u0_n for o in flat_obs], dtype=float)
-        tr_fwd = np.array([o["fwd"] for o in flat_obs], dtype=float)
-        tr_rgt = np.array([o["right"] for o in flat_obs], dtype=float)
-        tr_base = np.array([o["odom"] for o in flat_obs], dtype=float) + tr_fwd * model.x_cam_m
-        tr_min_vn = np.minimum.reduceat(tr_vn, seg_starts)
-        # Centered -z target per track (independent of vh!)
-        base_means = np.add.reduceat(tr_base, seg_starts, axis=0) / seg_lens[:, None]
-        b_centered_all = np.repeat(base_means, seg_lens, axis=0) - tr_base
-
-        # Stage 1: Grid-search vh0_n + IRLS for (depth_n, lateral_n) with Model 3 physical height regularization
-        lo_vh = max(0.450, prior.vh0_n - 0.040)
-        hi_vh = min(0.535, prior.vh0_n + 0.040)
-        best_score = float("inf")
-        best_params = (model.vh0_n, model.depth_n, model.lateral_n)
-
-        # Gentle regularization toward HW4 nominal depth/lateral breaks (vh0, depth) collinearity
-        reg_w = 0.65
-        reg_diag = np.array([[reg_w * reg_w, 0.0], [0.0, reg_w * reg_w]], dtype=float)
-        reg_rhs = np.array([prior.depth_n, prior.lateral_n], dtype=float) * (reg_w * reg_w)
-
-        for vh in np.linspace(lo_vh, hi_vh, 23):
-            valid_tr = tr_min_vn > (vh + 0.03)
-            if not np.any(valid_tr):
-                continue
-            if np.all(valid_tr):
-                vn_v = tr_vn
-                du_v = tr_du
-                fwd_v = tr_fwd
-                rgt_v = tr_rgt
-                b_v = b_centered_all.ravel()
-                sub_lens = seg_lens
-                sub_starts = seg_starts
-            else:
-                pt_mask = np.repeat(valid_tr, seg_lens)
-                vn_v = tr_vn[pt_mask]
-                du_v = tr_du[pt_mask]
-                fwd_v = tr_fwd[pt_mask]
-                rgt_v = tr_rgt[pt_mask]
-                b_v = b_centered_all[pt_mask].ravel()
-                sub_lens = seg_lens[valid_tr]
-                sub_starts = np.empty(len(sub_lens), dtype=np.int32)
-                sub_starts[0] = 0
-                if len(sub_lens) > 1:
-                    np.cumsum(sub_lens[:-1], out=sub_starts[1:])
-
-            inv_dv = 1.0 / (vn_v - vh)
-            a0 = fwd_v * inv_dv[:, None]
-            a1 = rgt_v * (du_v * inv_dv)[:, None]
-            a0_m = np.add.reduceat(a0, sub_starts, axis=0) / sub_lens[:, None]
-            a1_m = np.add.reduceat(a1, sub_starts, axis=0) / sub_lens[:, None]
-            A0 = (a0 - np.repeat(a0_m, sub_lens, axis=0)).ravel()
-            A1 = (a1 - np.repeat(a1_m, sub_lens, axis=0)).ravel()
-
-            w2 = np.ones(len(b_v), dtype=float)
-            co = np.array([prior.depth_n, prior.lateral_n], dtype=float)
-            for _ in range(5):
-                g00 = float(np.dot(w2 * A0, A0)) + reg_diag[0, 0]
-                g01 = float(np.dot(w2 * A0, A1))
-                g11 = float(np.dot(w2 * A1, A1)) + reg_diag[1, 1]
-                r0 = float(np.dot(w2 * A0, b_v)) + reg_rhs[0]
-                r1 = float(np.dot(w2 * A1, b_v)) + reg_rhs[1]
-                det = g00 * g11 - g01 * g01
-                if det <= 1e-12:
-                    break
-                co[0] = (g11 * r0 - g01 * r1) / det
-                co[1] = (g00 * r1 - g01 * r0) / det
-                err = A0 * co[0] + A1 * co[1] - b_v
-                w2 = np.minimum(1.0, 0.22 / np.maximum(1e-6, np.abs(err)))
-            h_eff = co[1] / HW4_ASPECT
-            if 1.75 < co[0] < 3.10 and 1.65 < co[1] < 2.50 and 1.08 < h_eff < 1.52:
-                ratio = co[1] / co[0]
-                if 0.72 < ratio < 1.00:
-                    data_err = np.abs(A0 * co[0] + A1 * co[1] - b_v)
-                    # Mild physical prior penalty on H_cam deviation from Model 3 windshield height (1.28 m)
-                    height_pen = 0.12 * abs(h_eff - 1.28)
-                    score = float(np.mean(np.minimum(data_err, 1.2))) + height_pen
-                    if score < best_score:
-                        best_score = score
-                        best_params = (float(vh), float(co[0]), float(co[1]))
-
-        model.vh0_n, model.depth_n, model.lateral_n = best_params
-        model.method = "within_track_irls"
-
-    # Stage 2: Jointly refine (vh0_n, depth_n, lateral_n, k_pitch, k_roll) with soft_l1 if enough tracks
-    if len(train_tracks) >= 14:
-        # Filter out extreme outlier tracks before nonlinear refinement
-        clean_tracks = [tr for tr in train_tracks if _track_drift_m(tr, model) < 1.8]
-        if len(clean_tracks) >= 12:
-            # Pre-pack ALL clean_tracks into contiguous flat arrays for zero-loop vectorized residuals
-            c_lens = np.array([len(tr) for tr in clean_tracks], dtype=np.int32)
-            c_starts = np.empty(len(clean_tracks), dtype=np.int32)
-            c_starts[0] = 0
-            if len(clean_tracks) > 1:
-                np.cumsum(c_lens[:-1], out=c_starts[1:])
-            flat_c = [o for tr in clean_tracks for o in tr]
-            c_du = np.array([o["un"] - model.u0_n for o in flat_c], dtype=float)
-            c_vn = np.array([o["vn"] for o in flat_c], dtype=float)
-            c_lg_du = np.array([o["lat_g"] * (o["un"] - model.u0_n) for o in flat_c], dtype=float)
-            c_ag = np.array([o["lon_g"] for o in flat_c], dtype=float)
-            c_fwd = np.array([o["fwd"] for o in flat_c], dtype=float)
-            c_rgt = np.array([o["right"] for o in flat_c], dtype=float)
-            c_base = np.array([o["odom"] for o in flat_c], dtype=float) + c_fwd * model.x_cam_m
-            c_inv_lens = (1.0 / c_lens)[:, None]
-            res_buf = np.empty(len(flat_c) * 2 + 2, dtype=float)
-
-            base_drifts = np.median([_track_drift_m(tr, model) for tr in clean_tracks])
-            x0 = np.array([model.vh0_n, model.depth_n, model.lateral_n, 0.0, 0.0], dtype=float)
-            lb = np.array([max(0.42, model.vh0_n - 0.03), 1.45, 1.15, -0.045, -0.12], dtype=float)
-            ub = np.array([min(0.55, model.vh0_n + 0.03), 3.90, 3.30, 0.045, 0.12], dtype=float)
-
-            def residuals(p: np.ndarray) -> np.ndarray:
-                vh0, dep, lat, kp, kr = p
-                dv = np.maximum(c_vn - (vh0 + kp * c_ag + kr * c_lg_du), 0.025)
-                inv_dv = 1.0 / dv
-                pts = c_base + c_fwd * (dep * inv_dv)[:, None] + c_rgt * (lat * c_du * inv_dv)[:, None]
-                centers = np.add.reduceat(pts, c_starts, axis=0) * c_inv_lens
-                diff = pts - np.repeat(centers, c_lens, axis=0)
-                res_buf[:-2] = diff.ravel()
-                res_buf[-2] = kp * 2.0
-                res_buf[-1] = kr * 1.0
-                return res_buf.copy()
-
-            try:
-                res = least_squares(residuals, x0, bounds=(lb, ub), loss="soft_l1", f_scale=0.25, max_nfev=60)
-                if res.success:
-                    cand = FrontGroundModel(
-                        u0_n=model.u0_n,
-                        vh0_n=float(res.x[0]),
-                        depth_n=float(res.x[1]),
-                        lateral_n=float(res.x[2]),
-                        k_pitch=float(res.x[3]),
-                        k_roll=float(res.x[4]),
-                        x_cam_m=model.x_cam_m,
-                        method="within_track_dynamic_irls",
-                    )
-                    cand_drifts = np.median([_track_drift_m(tr, cand) for tr in clean_tracks])
-                    if cand_drifts <= base_drifts * 1.01:
-                        model = cand
-            except Exception:
-                pass
-
-    # Evaluate QA on held-out runs (or train runs if N==1)
-    eval_ids = val_ids if val_ids else train_ids
-    eval_tracks = [tr for rid in eval_ids for tr in _track_for_calibration(run_samples[rid], model)]
+    ids = sorted(run_samples)
+    train_ids,val_ids = ids[::2],ids[1::2]
+    train_tracks = [tr for rid in train_ids for tr in _track_for_calibration(run_samples[rid],prior)]
+    eval_tracks = [tr for rid in val_ids for tr in _track_for_calibration(run_samples[rid],prior)]
+    model = _stationary_fit(train_tracks,prior) if len(train_tracks)>=12 else prior
     held_drifts = [_track_drift_m(tr, model) for tr in eval_tracks]
     mirrored = [_track_drift_m(tr, model, mirror_lateral=True) for tr in eval_tracks]
     car_only = [_track_drift_m(tr, model, car_only=True) for tr in eval_tracks]
 
     qa = {
-        "status": "calibrated",
+        "status": "calibrated" if model is not prior else "prior_only",
+        "prior_drift_median_m": round(float(np.median([_track_drift_m(tr,prior) for tr in eval_tracks])),3) if eval_tracks else None,
         "train_runs": train_ids,
         "val_runs": val_ids,
         "train_tracks": len(train_tracks),
@@ -686,183 +486,126 @@ def calibrate_front_camera(
     return model, qa
 
 
-def calibrate_side_cameras(
-    front_world_tracks: dict[str, list[dict[str, Any]]],
-    side_detections: dict[str, dict[str, list[dict[str, Any]]]],
-    trajectories: dict[str, dict[str, np.ndarray]],
-) -> dict[str, SideGroundModel]:
-    """Self-calibrate available side cameras (repeaters & pillars) via front-to-side cone handoff.
+def _side_samples(by_run, trajectories):
+    blocks = []
+    records = []
+    for n,(rid,dets) in enumerate(sorted(by_run.items())):
+        if not dets or rid not in trajectories:
+            continue
+        z = trajectories[rid]
+        t = z["t_s"]
+        dt = np.array([d["t_s"] for d in dets])
+        k = np.clip(np.searchsorted(t,dt),0,len(t)-1)
+        k -= abs(t[k]-dt)>abs(t[np.maximum(0,k-1)]-dt)
+        # Side sightings constrain only actual matched exposures.
+        for d,i in zip(dets,k):
+            d["sample_idx"] = int(i)
+        odom,_,seg = _build_local_odometry(z)
+        uv = np.array([(d["un"],d["vn"],d["hn"],d["wn"]) for d in dets])
+        blocks.append(np.column_stack([uv,z["roll_rad"][k],z["pitch_rad"][k],
+            z["heading_rad"][k],odom[k],dt,t[k],z["speed_mps"][k],np.full(len(k),n),seg[k]]))
+        records.extend(dets)
+    return np.vstack(blocks).T if blocks else None,records
 
-    front_world_tracks: {run_id: [{x, y, t_first, t_last, min_range_m, n, drift_m}, ...]}
-    side_detections: {camera: {run_id: [{t_s, un, vn, wn, hn, relpath, pts_s}, ...]}}
-    trajectories: {run_id: npz dict with t_s, east_m, north_m, heading_rad}
-    """
-    models: dict[str, SideGroundModel] = {}
 
-    for camera, by_run in side_detections.items():
-        nominal = build_nominal_side_model(camera)
-        side = nominal.side
-        is_repeater = "repeater" in camera
-        src_pts = []
-        dst_pts = []
+def _side_pairs(model, q):
+    """Frozen same-run correspondences from short, no-gap odometry arcs."""
+    from scipy.spatial import cKDTree
+    u,v,h,w,r,p,hd,e,n,time,sample,speed,run,seg = q
+    x,y,rise = model.project(u,v,h,r,p)
+    valid = ((rise>.37)&(rise<.65)&(np.abs(x)<10.5)&(np.abs(y)<7.5)&(v<.91)&
+             (u>.05)&(u<.95)&(w/h*HW4_ASPECT<.73)&(w/h*HW4_ASPECT>.27)&
+             (h>.029)&(speed>8.)&(abs(time-sample)<.005))
+    pts = np.column_stack([e+x*np.sin(hd)+y*np.cos(hd),
+                           n+x*np.cos(hd)-y*np.sin(hd),2*run,2*seg,time])
+    idx = np.flatnonzero(valid)
+    a,b = cKDTree(pts[idx]).query_pairs(.9,output_type="ndarray").T
+    i,j = idx[a],idx[b]
+    keep = (abs(time[i]-time[j])<.48)&(abs(time[i]-time[j])>.04)
+    return i[keep],j[keep]
 
-        for run_id, dets in by_run.items():
-            ftracks = front_world_tracks.get(run_id, [])
-            traj = trajectories.get(run_id)
-            if not ftracks or traj is None or not dets:
-                continue
-            # Keep only crisp, low-drift front tracks reaching close range
-            good_ft = [
-                ft for ft in ftracks
-                if ft["n"] >= 3 and ft["min_range_m"] <= 16.0 and ft["drift_m"] <= 0.95
-            ]
-            if not good_ft:
-                continue
-            t_arr = traj["t_s"]
-            e_arr = traj["east_m"]
-            n_arr = traj["north_m"]
-            h_arr = traj["heading_rad"]
-            t_min, t_max = float(t_arr[0]), float(t_arr[-1])
 
-            # Vectorize pose interpolation across all side detections in this run
-            valid_dets = [d for d in dets if t_min <= d["t_s"] <= t_max]
-            if not valid_dets:
-                continue
-            t_dets = np.array([d["t_s"] for d in valid_dets], dtype=float)
-            ce_all = np.interp(t_dets, t_arr, e_arr)
-            cn_all = np.interp(t_dets, t_arr, n_arr)
-            ch_all = np.interp(t_dets, t_arr, h_arr)
-            sin_all = np.sin(ch_all)
-            cos_all = np.cos(ch_all)
+def _track_split(q, i, j):
+    """Keep all pairs sharing a detection together, even in single-run events."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
 
-            # Pre-extract compact tuples for tight inner handoff loop
-            ft_tuples = [(float(ft["t_last"]), float(ft["x"]), float(ft["y"])) for ft in good_ft]
+    count = q.shape[1]
+    graph = coo_matrix((np.ones(len(i)), (i, j)), shape=(count, count))
+    labels = connected_components(graph, directed=False)[1][i]
+    train = np.zeros(len(i), dtype=bool)
+    for run in np.unique(q[12, i]):
+        subset = q[12, i] == run
+        tracks = np.unique(labels[subset])
+        train[subset] = np.isin(labels[subset], tracks[::2])
+    return train
 
-            for idx_d, det in enumerate(valid_dets):
-                if det["vn"] < 0.44:
-                    continue
-                t = float(t_dets[idx_d])
-                ce = float(ce_all[idx_d])
-                cn = float(cn_all[idx_d])
-                sh = float(sin_all[idx_d])
-                ch_c = float(cos_all[idx_d])
 
-                # Nominal body projection of this side detection to gate candidate handoffs
-                nom_xy = nominal.project_to_body(det["un"], det["vn"])
+def _fit_side(prior, q):
+    """Adapt only the detected silhouette offset. Never retune the lens on event gates."""
+    i, j = _side_pairs(prior, q)
+    train = _track_split(q, i, j)
+    prior.train_pairs = int(train.sum())
+    prior.heldout_pairs = int((~train).sum())
+    if not prior.heldout_pairs:
+        return prior
+    unique, ix = np.unique(np.r_[i, j], return_inverse=True)
+    i, j = ix.reshape(2, -1)
+    u, v, h, _, r, p, hd, e, n = q[:9, unique]
+    s, c = np.sin(hd), np.cos(hd)
+    training_ids = np.unique(np.r_[i[train], j[train]])
 
-                best_match = None
-                best_dist = 999.0
-                for ft_tlast, ft_x, ft_y in ft_tuples:
-                    # Must have been seen in front shortly before passing side camera!
-                    dt_after = t - ft_tlast
-                    if not (-0.25 <= dt_after <= 2.2):
-                        continue
-                    rx = ft_x - ce
-                    ry = ft_y - cn
-                    x_b = rx * sh + ry * ch_c
-                    y_b = rx * ch_c - ry * sh
-                    if side == "left":
-                        if not (-8.5 <= y_b <= -0.85):
-                            continue
-                    else:
-                        if not (0.85 <= y_b <= 8.5):
-                            continue
-                    if is_repeater:
-                        if not (-10.0 <= x_b <= 1.8):
-                            continue
-                    else:
-                        if not (-2.0 <= x_b <= 9.5):
-                            continue
-                    if nom_xy is not None:
-                        d = math.hypot(x_b - nom_xy[0], y_b - nom_xy[1])
-                        if d < 3.0 and d < best_dist:
-                            best_dist = d
-                            best_match = (x_b, y_b)
-                    else:
-                        d = math.hypot(x_b, y_b)
-                        if d < best_dist:
-                            best_dist = d
-                            best_match = (x_b, y_b)
+    def residual(foot):
+        model = SideGroundModel(prior.camera, foot)
+        x, y, rise = model.project(u, v, h, r, p)
+        world = np.column_stack([e + x*s + y*c, n + x*c - y*s])
+        return world[i] - world[j], rise
 
-                if best_match is not None:
-                    src_pts.append([det["un"], det["vn"]])
-                    dst_pts.append([best_match[0], best_match[1]])
+    def score(foot):
+        delta, _ = residual(foot)
+        return float(np.median(np.linalg.norm(delta[~train], axis=1)))
 
-        nominal.total_pairs = len(src_pts)
-        if len(src_pts) >= 8:
-            src_all = np.asarray(src_pts, dtype=np.float64)
-            dst_all = np.asarray(dst_pts, dtype=np.float64)
-            # Deterministic RANSAC with high iteration budget; retry on closer below-horizon subset if needed
-            subsets = [(src_all, dst_all, 0.65)]
-            close_mask = src_all[:, 1] >= 0.56
-            if int(close_mask.sum()) >= 12:
-                subsets.append((src_all[close_mask], dst_all[close_mask], 0.55))
+    def cost(z):
+        delta, rise = residual(prior.foot_fraction + .022 * z[0])
+        return np.r_[delta[train].ravel() / .12,
+                     (rise[training_ids] - MODEL3_SPECS["cone_height_m"]) / .05,
+                     np.tile(z, max(8, prior.train_pairs // 16))]
 
-            cal_ok = None
-            for src, dst, r_thresh in subsets:
-                cv2.setRNGSeed(42)
-                H, mask = cv2.findHomography(
-                    src, dst, cv2.RANSAC, ransacReprojThreshold=r_thresh, maxIters=8000, confidence=0.999
-                )
-                if H is None or mask is None:
-                    continue
-                inlier_mask = mask.ravel().astype(bool)
-                n_in = int(inlier_mask.sum())
-                if n_in < 6:
-                    continue
-                s_in = np.column_stack([src[inlier_mask], np.ones(n_in)])
-                pred_h = (H @ s_in.T).T
-                valid_z = np.abs(pred_h[:, 2]) > 1e-6
-                if not valid_z.all():
-                    continue
-                pred = pred_h[:, :2] / pred_h[:, 2:3]
-                errs = np.linalg.norm(pred - dst[inlier_mask], axis=1)
-                med_err = float(np.median(errs))
-                cand = SideGroundModel(
-                    camera=camera,
-                    side=side,
-                    H_img_to_body=H / H[2, 2],
-                    calibrated=True,
-                    method="front_handoff_homography",
-                    inliers=n_in,
-                    total_pairs=len(src_pts),
-                    median_err_m=med_err,
-                )
-                # Strict 3x3 road-ROI sanity: no projective singularity, monotonic closer-at-bottom in both
-                # longitudinal depth (x_b) and Euclidean range, and physically consistent side
-                grid_u = [0.35, 0.55, 0.75] if side == "left" else [0.25, 0.45, 0.65]
-                grid_v = [0.60, 0.72, 0.84]
-                denoms = [
-                    float(cand.H_img_to_body[2, 0] * u + cand.H_img_to_body[2, 1] * v + cand.H_img_to_body[2, 2])
-                    for u in grid_u
-                    for v in grid_v
-                ]
-                same_sign = all(d > 1e-4 for d in denoms) or all(d < -1e-4 for d in denoms)
-                p_far = cand.project_to_body(grid_u[1], 0.60)
-                p_mid = cand.project_to_body(grid_u[1], 0.72)
-                p_near = cand.project_to_body(grid_u[1], 0.84)
-                if p_far is None or p_mid is None or p_near is None:
-                    continue
-                # Rearward repeaters look toward -x (closer at bottom => x_near > x_mid > x_far);
-                # forward pillars look toward +x (closer at bottom => x_near < x_mid < x_far).
-                depth_mono = (
-                    (p_near[0] > p_mid[0] + 0.15 and p_mid[0] > p_far[0] + 0.25)
-                    if is_repeater
-                    else (p_near[0] < p_mid[0] - 0.15 and p_mid[0] < p_far[0] - 0.25)
-                )
-                monotonic = (
-                    depth_mono
-                    and abs(p_near[1]) < abs(p_far[1]) + 0.45
-                    and math.hypot(*p_near) < math.hypot(*p_far)
-                )
-                if same_sign and monotonic and med_err < 0.48:
-                    cal_ok = cand
-                    break
+    before = score(prior.foot_fraction)
+    prior.prior_err_m = prior.median_err_m = round(before, 6)
+    if prior.train_pairs >= 30:
+        result = least_squares(cost, [0.], loss="cauchy", bounds=(-2., 2.), max_nfev=24)
+        if result.success:
+            candidate = prior.foot_fraction + .022 * result.x[0]
+            after = score(candidate)
+            if after < before:
+                prior.foot_fraction = float(candidate)
+                prior.median_err_m = round(after, 6)
+                prior.calibrated = True
+    return prior
 
-            if cal_ok is not None:
-                models[camera] = cal_ok
-                continue
 
-        models[camera] = nominal
-
+def calibrate_side_cameras(side_detections, trajectories):
+    """Calibrate once and annotate matched measurements for mapping and clearances."""
+    models = {}
+    for cam,by_run in side_detections.items():
+        q,dets = _side_samples(by_run,trajectories)
+        model = build_nominal_side_model(cam)
+        if q is not None:
+            model = _fit_side(model,q)
+            u,v,h,w,r,p = q[:6]
+            x,y,rise = model.project(u,v,h,r,p)
+            ratio = w/h*HW4_ASPECT
+            valid = ((rise>.34)&(rise<.59)&(abs(x)<9.5)&(abs(y)<10.)&(v<.94)&
+                     (u>.028)&(u<.972)&(ratio<.83)&(ratio>.20)&(h>.021)&
+                     (q[11]>7.)&(abs(q[9]-q[10])<.005))
+            short = ((rise>.13)&(rise<.33)&(abs(x)<8.)&(abs(y)<12.)&(v<.94)&
+                     (u>.03)&(u<.97)&(h>.014)&(q[11]>7.)&(abs(q[9]-q[10])<.005))
+            for k in np.flatnonzero(valid):
+                if not dets[k].get("is_pointer"):
+                    dets[k]["body"] = float(x[k]),float(y[k])
+                    dets[k]["rise_m"] = float(rise[k])
+            for k in np.flatnonzero(short):
+                dets[k]["low_body"] = float(x[k]),float(y[k])
+        models[cam] = model
     return models

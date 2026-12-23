@@ -6,6 +6,8 @@ from typing import Any
 
 import numpy as np
 
+from .ranking import eligible_segment, eligible_source
+
 
 def _round_series(arr: np.ndarray, digits: int = 3) -> list[float | None]:
     out: list[float | None] = []
@@ -25,11 +27,9 @@ def compute_theoretical_optimal(
     by_id = {r["id"]: r for r in runs_data}
     best_run = by_id.get(best_clean_run_id) if best_clean_run_id else None
 
-    # Allow clean partial runs to compete on segments they completely cover (e.g. BacktoSchool Run 1),
+    # Allow clean partial runs to compete on segments they completely cover (e.g. a recording that starts late),
     # while excluding DNF, cone-penalty, and excluded runs.
-    eligible = [r for r in runs_data if (not r["dnf"]) and (r["cone_penalties"] == 0) and (not r["excluded"])]
-    if not eligible:
-        eligible = runs_data
+    eligible = [r for r in runs_data if eligible_source(r)]
 
     best_run_by_segment: dict[str, str] = {}
     by_segment: list[dict[str, Any]] = []
@@ -38,26 +38,7 @@ def compute_theoretical_optimal(
     all_covered = True
 
     for i, seg in enumerate(segments):
-        # Prefer eligible complete, on-course segments with >= 90% telemetry coverage
-        cands = [
-            r for r in eligible
-            if r["segments"][i]["complete"]
-            and not r["segments"][i].get("off_course")
-            and (r["segments"][i]["coverage_pct"] or 0.0) >= 90.0
-            and (r["segments"][i]["split_s"] or 0.0) > 0.0
-        ]
-        if not cands:
-            cands = [
-                r for r in runs_data
-                if r["segments"][i]["complete"]
-                and not r["segments"][i].get("off_course")
-                and (r["segments"][i]["split_s"] or 0.0) > 0.0
-            ]
-        if not cands:
-            cands = [
-                r for r in runs_data
-                if r["segments"][i]["complete"] and (r["segments"][i]["split_s"] or 0.0) > 0.0
-            ]
+        cands = [r for r in eligible if eligible_segment(r["segments"][i])]
         if not cands:
             all_covered = False
             purple_runs_per_seg.append(None)
@@ -87,8 +68,8 @@ def compute_theoretical_optimal(
         winner = min(cands, key=lambda r: r["segments"][i]["split_s"])
         wm = winner["segments"][i]
         bm = best_run["segments"][i] if best_run is not None else None
-        best_split = bm["split_s"] if (bm and bm["complete"]) else None
-        gain_vs_best = round(best_split - wm["split_s"], 4) if best_split is not None else 0.0
+        best_split = bm["split_s"] if bm and eligible_segment(bm) else None
+        gain_vs_best = round(best_split - wm["split_s"], 4) if best_split is not None else None
 
         total_purple_s += wm["split_s"]
         best_run_by_segment[seg["id"]] = winner["id"]
@@ -102,7 +83,7 @@ def compute_theoretical_optimal(
         # Annotate delta_vs_purple_s on every run
         for r in runs_data:
             rm = r["segments"][i]
-            if rm["complete"] and rm["split_s"] is not None:
+            if eligible_segment(rm):
                 rm["delta_vs_purple_s"] = round(rm["split_s"] - wm["split_s"], 4)
 
         by_segment.append(
@@ -146,7 +127,7 @@ def compute_theoretical_optimal(
             continue
         pair_cands = [
             r for r in eligible
-            if r["segments"][i]["complete"] and r["segments"][i + 1]["complete"]
+            if eligible_segment(r["segments"][i]) and eligible_segment(r["segments"][i+1])
         ]
         if not pair_cands:
             continue
@@ -170,11 +151,11 @@ def compute_theoretical_optimal(
         )
 
     best_clean_time = best_run["telemetry_time_s"] if best_run is not None else None
-    purple_time = round(total_purple_s, 4) if (all_covered and total_purple_s > 0.0) else best_clean_time
+    purple_time = round(total_purple_s, 4) if (all_covered and total_purple_s > 0.0) else None
     potential_gain = (
         round(max(0.0, best_clean_time - purple_time), 4)
         if (best_clean_time is not None and purple_time is not None)
-        else 0.0
+        else None
     )
 
     opt_summary = {
@@ -190,7 +171,7 @@ def compute_theoretical_optimal(
     }
 
     # Build virtual runs/_optimal.json stitched along the 1 m course grid
-    if not segments or not any(r is not None for r in purple_runs_per_seg):
+    if purple_time is None:
         return opt_summary, None
 
     s_grid = np.asarray(course_ref["s_m"], dtype=np.float64)

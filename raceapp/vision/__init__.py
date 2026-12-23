@@ -13,6 +13,8 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
+from raceapp.artifacts import file_digest, observation_key, verify_observations, verify_trajectories
+
 from .calibration import (
     BACK_LENS_DEFAULT,
     MODEL3_SPECS,
@@ -24,13 +26,13 @@ from .calibration import (
     calibrate_side_cameras,
     estimate_front_foe,
 )
-from .clearance import _map_traj_to_station, compute_run_clearance, compute_world_vs_sidecam_agreement
+from .clearance import compute_run_clearance, compute_world_vs_sidecam_agreement
+from .motion import analyse_run, frame_evidence, match_evidence
 from .course_map import (
     build_cone_observations_payload,
     fuse_and_map_course,
     recompute_cone_map_from_poses,
     track_run_front_cones,
-    track_run_side_cones,
 )
 from .detector import (
     extract_cone_thumb,
@@ -95,35 +97,15 @@ def _load_trajectory(npz_path: Path) -> dict[str, np.ndarray]:
         return {k: data[k].copy() for k in data.files}
 
 
-def _build_run_clip_index(traj: dict[str, np.ndarray]) -> dict[int, tuple[np.ndarray, np.ndarray]]:
-    """Map clip_idx -> (sorted clip_pts_s, matching run t_s) for exact sub-frame lookup."""
-    cidx = traj["clip_idx"]
-    cpts = traj["clip_pts_s"]
-    ts = traj["t_s"]
-    out: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-    for cid in np.unique(cidx):
-        mask = cidx == cid
-        pts = cpts[mask]
-        t_sub = ts[mask]
-        order = np.argsort(pts)
-        out[int(cid)] = (pts[order], t_sub[order])
-    return out
-
-
 def _select_side_cameras(clips: list[dict[str, Any]], fast_mode: bool) -> list[str]:
     if fast_mode:
         return []
     avail: set[str] = set()
     for c in clips:
         avail.update((c.get("files") or {}).keys())
-    chosen = []
-    # Prefer repeaters (direct view down rear fenders/wheels); fall back to pillars when absent (e.g. BacktoSchool Run 1, the partial run)
-    for side in ("left", "right"):
-        if f"{side}_repeater" in avail:
-            chosen.append(f"{side}_repeater")
-        elif f"{side}_pillar" in avail:
-            chosen.append(f"{side}_pillar")
-    return chosen
+    # The repeater sees the wheel-side base. The pillar resolves the
+    # adjacent row before it leaves the repeater's field of view.
+    return sorted(avail & {"left_repeater","right_repeater","left_pillar","right_pillar"})
 
 
 def _write_cone_geojson(path: Path, cone_map: dict[str, Any]) -> None:
@@ -171,6 +153,9 @@ def run_vision_stage(
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     course_ref = json.loads(course_ref_path.read_text(encoding="utf-8"))
+    verify_trajectories(out_dir, manifest)
+    if manifest.pop("vision_files", None) is not None:
+        _write_json(manifest_path, manifest)
     origin = course_ref.get("origin") or {"lat": 0.0, "lon": 0.0}
     back_lens = _load_back_lens(ev_dir)
 
@@ -206,7 +191,7 @@ def run_vision_stage(
     # Load trajectories + build continuous local odometry for every active run
     trajectories: dict[str, dict[str, np.ndarray]] = {}
     odometries: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
-    clip_indices: dict[str, dict[int, tuple[np.ndarray, np.ndarray]]] = {}
+    clip_by_key = {}
     run_covered_s: dict[str, tuple[float, float]] = {}
 
     for r in active_runs:
@@ -218,8 +203,8 @@ def run_vision_stage(
         if len(tr["t_s"]) < 5:
             continue
         trajectories[rid] = tr
-        odometries[rid] = _build_local_odometry(tr)
-        clip_indices[rid] = _build_run_clip_index(tr)
+        for clip in r["clips"]:
+            clip_by_key[rid,clip["clip_idx"]] = clip
         cov = r.get("covered_s_range")
         if cov and len(cov) == 2:
             run_covered_s[rid] = (float(cov[0]), float(cov[1]))
@@ -230,8 +215,10 @@ def run_vision_stage(
     active_runs = [r for r in active_runs if r["run_id"] in trajectories]
 
     # Step 1: Queue all (run, clip, camera) scan jobs in parallel
-    stride_front = 5 if fast_mode else 4
-    stride_side = 6
+    # An inspected front keyframe is tied to the full detector cadence.
+    reviewed = (ev_dir / "configs" / "landmark_sightings.json").is_file()
+    stride_front = 5 if fast_mode and not reviewed else 4
+    stride_side = 2
     scan_tasks: list[tuple[str, int, str, str, float, float, float, int]] = []
     # Tuple: (run_id, clip_idx, camera, relpath, t_start_cam, t_end_cam, cam_offset_s, stride)
 
@@ -360,7 +347,24 @@ def run_vision_stage(
     finally:
         cv2.setNumThreads(prev_cv_threads)
 
-    # Step 3: Synchronize detections to trajectory states (vectorized per clip slice)
+    # Associate cones in the car frame. Travel and body yaw diverge during a slide.
+    motion_qa = {}
+    def motion_job(run):
+        rid = run["run_id"]
+        return rid, analyse_run(ev_dir, cache_dir, run, trajectories[rid], back_lens)
+
+    try:
+        cv2.setNumThreads(1)
+        with ThreadPoolExecutor(max_workers=min(8,max_workers)) as pool:
+            for i,(rid,qa) in enumerate(pool.map(motion_job,active_runs),1):
+                motion_qa[rid] = qa
+                odometries[rid] = _build_local_odometry(trajectories[rid])
+                _emit(progress_cb,.60+.065*i/len(active_runs),f"Measuring body motion · {i}/{len(active_runs)}")
+    finally:
+        cv2.setNumThreads(prev_cv_threads)
+
+    # Step 3: Synchronize detections by exposure counter and native media PTS
+    from raceapp.telemetry.exposures import camera_clock
     front_samples_by_run: dict[str, list[dict[str, Any]]] = {r["run_id"]: [] for r in active_runs}
     side_dets_by_cam_run: dict[str, dict[str, list[dict[str, Any]]]] = {}
 
@@ -368,28 +372,20 @@ def run_vision_stage(
         if not frames or rid not in trajectories:
             continue
         tr = trajectories[rid]
-        c_lookup = clip_indices[rid].get(cidx)
-        if c_lookup is None or len(c_lookup[0]) < 2:
-            continue
-        pts_arr, t_arr_clip = c_lookup
-        pts_lo = float(pts_arr[0]) - 0.15
-        pts_hi = float(pts_arr[-1]) + 0.15
-
-        valid_frs: list[tuple[dict[str, Any], float, float]] = []
+        clip = clip_by_key[rid,cidx]
+        clock = camera_clock(ev_dir,clip,cam,tr)
+        valid_frs = []
         for fr in frames:
-            if not fr["boxes"]:
-                continue
-            pts_c = float(fr["pts_s"])
-            pts_primary = pts_c - off
-            if pts_lo <= pts_primary <= pts_hi:
-                valid_frs.append((fr, pts_c, pts_primary))
+            if fr["boxes"]:
+                pts_c = float(fr["pts_s"])
+                t_run = float(clock.to_run(pts_c))
+                if clip["start_run_t"]-.001<=t_run<=clip["end_run_t"]+.001:
+                    valid_frs.append((fr,pts_c,t_run))
         if not valid_frs:
             continue
-
         t_full = tr["t_s"]
         n_full = len(t_full)
-        pts_p_arr = np.array([v[2] for v in valid_frs], dtype=float)
-        t_run_arr = np.interp(pts_p_arr, pts_arr, t_arr_clip)
+        t_run_arr = np.array([v[2] for v in valid_frs])
 
         if cam == "front":
             odom_arr, _fwd_arr, seg_arr = odometries[rid]
@@ -400,7 +396,8 @@ def run_vision_stage(
             k_arr = np.where(use_prev, prev_k, k_arr)
 
             spd_arr = np.interp(t_run_arr, t_full, tr["speed_mps"])
-            h_arr = np.interp(t_run_arr, t_full, tr["heading_rad"])
+            h_full = np.unwrap(tr["heading_rad"])
+            h_arr = np.interp(t_run_arr, t_full, h_full)
             we_arr = np.interp(t_run_arr, t_full, tr["east_m"])
             wn_arr = np.interp(t_run_arr, t_full, tr["north_m"])
             ox_arr = np.interp(t_run_arr, t_full, odom_arr[:, 0])
@@ -409,11 +406,9 @@ def run_vision_stage(
             ag_arr = np.interp(t_run_arr, t_full, tr["lon_g"])
             sin_h_arr = np.sin(h_arr)
             cos_h_arr = np.cos(h_arr)
-            h_full = tr["heading_rad"]
 
             bucket_f = front_samples_by_run[rid]
-            for idx_v, (fr, pts_c, _pts_p) in enumerate(valid_frs):
-                t_run = float(t_run_arr[idx_v])
+            for idx_v, (fr,pts_c,t_run) in enumerate(valid_frs):
                 spd = float(spd_arr[idx_v])
                 if spd < 1.5 and t_run > 2.0:
                     continue
@@ -438,19 +433,19 @@ def run_vision_stage(
                         "world": np.array([float(we_arr[idx_v]), float(wn_arr[idx_v])], dtype=float),
                         "lat_g": float(lg_arr[idx_v]),
                         "lon_g": float(ag_arr[idx_v]),
+                        "roll_rad": float(tr["roll_rad"][k]),
+                        "pitch_rad": float(tr["pitch_rad"][k]),
                         "speed_mps": spd,
                         "boxes": fr["boxes"],
                     }
                 )
         else:
             cam_bucket = side_dets_by_cam_run.setdefault(cam, {}).setdefault(rid, [])
-            for idx_v, (fr, pts_c, _pts_p) in enumerate(valid_frs):
-                t_run = float(t_run_arr[idx_v])
+            for idx_v, (fr,pts_c,t_run) in enumerate(valid_frs):
                 for b in fr["boxes"]:
-                    if b.get("is_pointer"):
-                        continue
                     cam_bucket.append(
                         {
+                            "is_pointer": bool(b.get("is_pointer")),
                             "t_s": t_run,
                             "pts_s": pts_c,
                             "relpath": relpath,
@@ -476,25 +471,15 @@ def run_vision_stage(
     for rid, samples in front_samples_by_run.items():
         front_tracks_by_run[rid] = track_run_front_cones(rid, samples, front_model)
 
-    # Step 6: Self-calibrate side cameras (repeaters / pillars) via front-to-side cone handoff
-    _emit(progress_cb, 0.80, "Calibrating side-camera ground homographies from front cone handoffs")
-    side_models = calibrate_side_cameras(front_tracks_by_run, side_dets_by_cam_run, trajectories)
+    # Stationarity is tested without the front map or its initial GPS alignment.
+    _emit(progress_cb, 0.80, "Calibrating side cameras against stationary cone passages")
+    side_models = calibrate_side_cameras(side_dets_by_cam_run, trajectories)
 
-    # Augment per-run cone tracks with close-range calibrated side-camera tracks
-    combined_tracks_by_run: dict[str, list[dict[str, Any]]] = {
-        rid: list(trs) for rid, trs in front_tracks_by_run.items()
-    }
-    for cam, smodel in side_models.items():
-        if not smodel.calibrated:
-            continue
-        for rid, dets in side_dets_by_cam_run.get(cam, {}).items():
-            if rid in trajectories:
-                combined_tracks_by_run.setdefault(rid, []).extend(
-                    track_run_side_cones(rid, cam, dets, smodel, trajectories[rid])
-                )
-
+    # Establish IDs from triangulated front tracks. The calibrated side
+    # passages verify them and supply separate measurements during the fit.
     # Build calibration payload conforming strictly to schema
     calib_payload: dict[str, Any] = {
+        "motion": motion_qa,
         "front": front_model.to_dict(),
         "left_repeater": (
             side_models["left_repeater"].to_dict()
@@ -513,27 +498,22 @@ def run_vision_stage(
         if extra_cam in side_models:
             calib_payload[extra_cam] = side_models[extra_cam].to_dict()
 
-    # Precompute each run's station mapping ONCE and share across non-penetration, clearance, & cone observations
-    ref_s_arr = np.asarray(course_ref["s_m"], dtype=float)
-    ref_e_arr = np.asarray(course_ref["east_m"], dtype=float)
-    ref_n_arr = np.asarray(course_ref["north_m"], dtype=float)
-    ref_h_arr = np.asarray(course_ref["heading_rad"], dtype=float)
-    s_traj_by_run: dict[str, np.ndarray] = {
-        rid: _map_traj_to_station(tr, ref_s_arr, ref_e_arr, ref_n_arr, ref_h_arr)
-        for rid, tr in trajectories.items()
-    }
-
     # Step 7: Multi-run cone fusion, SLAM-lite alignment, semantic roles & driveable corridor
     _emit(progress_cb, 0.86, "Fusing multi-run cone map and driveable corridor")
-    cone_map, slam_shifts, cone_votes_by_id = fuse_and_map_course(
+    from .beams import beam_readings
+    from .landmarks import reviewed_bases
+    beams = beam_readings(ev_dir,course_ref,active_runs,trajectories)
+    cone_map, registered, cone_votes_by_id = fuse_and_map_course(
+        beams=beams,
+        review=reviewed_bases(ev_dir, active_runs, trajectories, back_lens),
+        side_models=side_models,
+        side_detections=side_dets_by_cam_run,
         origin=origin,
         course_ref=course_ref,
-        run_tracks=combined_tracks_by_run,
+        run_tracks=front_tracks_by_run,
         run_covered_s=run_covered_s,
         calibration_payload=calib_payload,
         trajectories=trajectories,
-        return_votes=True,
-        precomputed_s_by_run=s_traj_by_run,
     )
 
     # Step 8: Dual-layer Model 3 car-body clearance per run
@@ -551,42 +531,45 @@ def run_vision_stage(
         }
         clr = compute_run_clearance(
             run_id=rid,
-            traj=trajectories[rid],
+            traj=registered[rid],
             course_ref=course_ref,
             cones=cone_map["cones"],
-            slam_shift=slam_shifts.get(rid),
             side_models=side_models,
             side_detections_for_run=side_for_run,
             covered_s_range=run_covered_s.get(rid),
-            s_traj=s_traj_by_run.get(rid),
         )
         clearances_raw_by_run[rid] = clr
-        # Strip internal t_s from public clearances JSON while retaining it in cone_observations.side_evidence
-        clr_public = dict(clr)
-        clr_public["side_cam_verified"] = [
-            {k: v for k, v in sv.items() if k != "t_s"} for sv in clr["side_cam_verified"]
-        ]
-        _write_json(clr_dir / f"{rid}.json", clr_public)
-        valid_mins = [v for v in clr["clearance_min_m"] if v is not None]
-        clearance_summary[rid] = {
-            "min_clearance_m": round(min(valid_mins), 3) if valid_mins else None,
-            "tightest_passes": len(clr["tightest_passes"]),
-            "side_cam_verified": len(clr["side_cam_verified"]),
-        }
 
     # Step 9: Emit body-frame cone observations for Visual-Inertial Cone-SLAM bundle adjustment
     cone_obs = build_cone_observations_payload(
         cone_map=cone_map,
         cone_votes_by_id=cone_votes_by_id,
         trajectories=trajectories,
-        slam_shifts=slam_shifts,
-        course_ref=course_ref,
         side_models=side_models,
         side_dets_by_cam_run=side_dets_by_cam_run,
-        clearances_by_run=clearances_raw_by_run,
-        precomputed_s_by_run=s_traj_by_run,
     )
+    from .slalom import refine
+    _emit(progress_cb, .95, "Checking slaloms against full-resolution front views")
+    calib_payload["qa"]["slaloms"] = refine(
+        ev_dir,cache_dir,stride_front,front_samples_by_run,front_model,registered,cone_map["cones"],cone_obs)
+    from .postpass import review
+    _emit(progress_cb, .97, "Checking close passes in the rear camera")
+    calib_payload["qa"]["rear_review"] = review(
+        ev_dir, active_runs, registered, cone_map["cones"], clearances_raw_by_run, cone_obs, back_lens)
+    for rid, clr in clearances_raw_by_run.items():
+        cone_obs["side_evidence"][rid] = clr["side_cam_verified"]
+        _write_json(clr_dir / f"{rid}.json", clr)
+        valid_mins = [v for v in clr["clearance_min_m"] if v is not None]
+        clearance_summary[rid] = {
+            "min_clearance_m": round(min(valid_mins), 3) if valid_mins else None,
+            "tightest_passes": len(clr["tightest_passes"]),
+            "side_cam_verified": len(clr["side_cam_verified"]),
+        }
+    cone_obs["sources"] = {run["run_id"]:frame_evidence(trajectories[run["run_id"]],run)
+                           for run in active_runs}
+    cone_obs["input_key"] = observation_key(out_dir, manifest)
     _write_json(out_dir / "cone_observations.json", cone_obs)
+    cone_map["observations_sha256"] = file_digest(out_dir / "cone_observations.json")
 
     w_vs_s = compute_world_vs_sidecam_agreement(clearances_raw_by_run)
     obs_total = sum(len(v) for v in cone_obs["runs"].values())
@@ -618,7 +601,7 @@ def recompute_cone_outputs_from_poses(
     """Fast (<1s, zero video decode) post-Cone-SLAM recomputation of cone_map, corridor, and clearances.
 
     Loads newly Cone-SLAM-locked trajectories/*.npz and course_reference.json, applies refined_cones
-    (or re-triangulates from cone_observations.json), runs non-penetration + gate/role classification
+    (or re-triangulates from cone_observations.json), runs gate/role classification
     + corridor envelope + per-run OBB clearances & side-cam cross-check, and writes atomic outputs.
     """
     t0 = time.perf_counter()
@@ -638,7 +621,9 @@ def recompute_cone_outputs_from_poses(
     course_ref = json.loads(course_ref_path.read_text(encoding="utf-8"))
 
     obs_path = out_dir / "cone_observations.json"
-    cone_obs = json.loads(obs_path.read_text(encoding="utf-8")) if obs_path.is_file() else None
+    cone_obs = json.loads(obs_path.read_text(encoding="utf-8"))
+    verify_observations(out_dir, manifest, cone_obs)
+    verify_trajectories(out_dir, manifest)
 
     active_runs = [r for r in manifest.get("runs", []) if r.get("activity_type") in ("race", "partial")]
     trajectories: dict[str, dict[str, np.ndarray]] = {}
@@ -653,6 +638,8 @@ def recompute_cone_outputs_from_poses(
         tr = _load_trajectory(npz)
         if len(tr["t_s"]) < 5:
             continue
+        match_evidence(cone_obs, r, tr)
+        tr["heading_rad"] = tr["heading_rad"]-tr.get("sideslip_rad",0.)
         trajectories[rid] = tr
         cov = r.get("covered_s_range")
         run_covered_s[rid] = (float(cov[0]), float(cov[1])) if (cov and len(cov) == 2) else (float(ref_s[0]), float(ref_s[-1]))
@@ -665,9 +652,9 @@ def recompute_cone_outputs_from_poses(
         refined_cones=refined_cones,
     )
 
-    # Recompute per-run clearances directly in the unified Cone-SLAM world frame (slam_shift=None!)
+    # Recompute per-run clearances directly in the unified world frame.
     clr_dir.mkdir(parents=True, exist_ok=True)
-    side_ev_map = (cone_obs or {}).get("side_evidence") or {}
+    side_ev_map = cone_obs.get("side_evidence") or {}
     clearance_summary: dict[str, Any] = {}
     clearances_by_run: dict[str, dict[str, Any]] = {}
 
@@ -676,17 +663,11 @@ def recompute_cone_outputs_from_poses(
         if rid not in trajectories:
             continue
         pre_sv = side_ev_map.get(rid)
-        if pre_sv is None and (clr_dir / f"{rid}.json").is_file():
-            try:
-                pre_sv = json.loads((clr_dir / f"{rid}.json").read_text(encoding="utf-8")).get("side_cam_verified") or []
-            except Exception:
-                pre_sv = []
         clr = compute_run_clearance(
             run_id=rid,
             traj=trajectories[rid],
             course_ref=course_ref,
             cones=updated_map["cones"],
-            slam_shift=None,
             covered_s_range=run_covered_s.get(rid),
             precomputed_side_verified=pre_sv or [],
         )
@@ -705,6 +686,7 @@ def recompute_cone_outputs_from_poses(
     qa["world_vs_sidecam"] = w_vs_s
     qa["recompute_elapsed_s"] = round(time.perf_counter() - t0, 3)
 
+    updated_map["observations_sha256"] = old_cone_map["observations_sha256"]
     _write_json(cone_map_path, updated_map)
     _write_cone_geojson(out_dir / "cone_sites.geojson", updated_map)
     return updated_map

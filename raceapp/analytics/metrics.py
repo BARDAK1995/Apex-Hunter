@@ -2,19 +2,17 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
 from typing import Any
 
 import numpy as np
 
+from .ranking import eligible_segment, eligible_source
+
 from .signals import (
     G_FILTER_WINDOW_S,
     MPH_PER_MPS,
-    STANDARD_GRAVITY,
-    STEER_YAW_LEAD_S,
     SUSTAINED_BRAKE_WINDOW_S,
     SUSTAINED_LOAD_WINDOW_S,
-    _continuous_blocks,
     corner_sustained_loads,
     sustained_scalar_peak,
 )
@@ -24,13 +22,6 @@ MODEL3_HALF_LENGTH_M = 2.360
 MODEL3_HALF_WIDTH_M = 0.925
 CONE_BASE_RADIUS_M = 0.180
 NEAR_HIT_THRESHOLD_M = 0.30
-
-# Model 3 physical parameters for Session Health wheel-power & heat-trend modeling
-VEHICLE_MASS_KG = 1850.0
-HEAT_BREAK_MIN = 40.0
-AERO_CDA_M2 = 0.51
-AIR_DENSITY_KGM3 = 1.225
-TIRE_CRR = 0.011
 
 
 def _weighted_percentile(values: np.ndarray, weights: np.ndarray, q: float) -> float:
@@ -57,7 +48,7 @@ def compute_event_grip_envelope(
     acc_list: list[np.ndarray] = []
 
     for sig in prepared_runs:
-        valid = np.r_[sig["valid_step"], True]
+        valid = np.r_[sig["valid_step"], True] & sig["timed"]
         moving = valid & (sig["speed_mps"] > 4.0)
         if not np.any(moving):
             continue
@@ -502,7 +493,7 @@ def compute_segment_metrics(
     s_local = s_m[seg_s_slice][seg_valid_s]
     v_local = proj["speed_mph"][seg_s_slice][seg_valid_s]
     lat_local = proj["lat_g"][seg_s_slice][seg_valid_s]
-    lon_local = proj["lon_g"][seg_s_slice][seg_valid_s]
+    proj["lon_g"][seg_s_slice][seg_valid_s]
     lon_sm_local = proj["lon_g_smooth"][seg_s_slice][seg_valid_s]
     lat_sm_local = proj["lat_g_smooth"][seg_s_slice][seg_valid_s]
     pedal_local = proj["throttle_pct"][seg_s_slice][seg_valid_s]
@@ -559,7 +550,7 @@ def compute_segment_metrics(
     app_valid = valid_s[app_slice]
     s_app = s_m[app_slice][app_valid]
     lon_app = proj["lon_g_smooth"][app_slice][app_valid]
-    lat_app = proj["lat_g_smooth"][app_slice][app_valid]
+    proj["lat_g_smooth"][app_slice][app_valid]
     ped_app = proj["throttle_pct"][app_slice][app_valid]
     brk_app = proj["brake"][app_slice][app_valid]
     t_app = proj["t"][app_slice][app_valid]
@@ -633,13 +624,13 @@ def compute_segment_metrics(
     # Steering & understeer
     peak_steer_deg = float(np.max(np.abs(steer_mid)))
     max_steer_rate = float(np.max(np.abs(steer_rate_mid)))
-    us_active = us_mid[np.abs(lat_mid) > 0.25]
+    us_active = us_mid[np.isfinite(us_mid) & (np.abs(lat_mid) > 0.25)]
     if len(us_active) >= 3:
         understeer_p90 = float(np.percentile(us_active, 90.0))
         understeer_mean = float(np.mean(us_active))
     else:
-        understeer_p90 = 0.0
-        understeer_mean = 0.0
+        understeer_p90 = None
+        understeer_mean = None
 
     # Steering reversals only meaningful inside single-direction corners (not slaloms/chicanes)
     steer_reversals = 0
@@ -782,8 +773,8 @@ def compute_segment_metrics(
             "coast_s": round(coast_s, 3),
             "peak_steer_deg": round(peak_steer_deg, 1),
             "max_steer_rate_deg_s": round(max_steer_rate, 1),
-            "understeer_p90_deg": round(understeer_p90, 1),
-            "understeer_mean_deg": round(understeer_mean, 1),
+            "understeer_p90_deg": round(understeer_p90, 1) if understeer_p90 is not None else None,
+            "understeer_mean_deg": round(understeer_mean, 1) if understeer_mean is not None else None,
             "steer_reversals": int(steer_reversals),
             "entry_offset_m": round(entry_offset_m, 2) if entry_offset_m is not None else None,
             "apex_offset_m": round(apex_offset_m, 2) if apex_offset_m is not None else None,
@@ -1034,6 +1025,23 @@ def compute_gg_stats(sig: dict[str, Any], g_cap: float, lo_t: float | None = Non
     }
 
 
+def split_components(current, reference):
+    """Symmetric decomposition of the split gap for this exact pair of passes.
+
+    Since T = length * inverse mean speed, the product difference equals
+    mean inverse speed times the length difference plus mean length times
+    the inverse-speed difference. Neither term is an independent time gain.
+    """
+    if not eligible_segment(current) or not eligible_segment(reference):
+        return None
+    a, b = current["path_length_m"], reference["path_length_m"]
+    if not a or not b or min(a, b) <= 0.5:
+        return None
+    ia = current["split_s"] / a
+    ib = reference["split_s"] / b
+    return 0.5 * (ia + ib) * (a - b), 0.5 * (a + b) * (ia - ib)
+
+
 def enrich_cross_run_comparisons(
     runs_data: list[dict[str, Any]],
     segments: list[dict[str, Any]],
@@ -1043,6 +1051,30 @@ def enrich_cross_run_comparisons(
     """Populate exact speed-vs-distance Δt decomposition, braking-point deltas, and tight-vs-wide line summaries."""
     by_id = {r["id"]: r for r in runs_data}
     best_run = by_id.get(best_run_id) if best_run_id else None
+
+    # Automatic off-course / shortcut detection (requires >= 3 runs covering a segment)
+    for i, seg in enumerate(segments):
+        path_lens = [
+            float(r["segments"][i]["path_length_m"])
+            for r in runs_data
+            if eligible_source(r) and eligible_segment(r["segments"][i]) and r["segments"][i]["path_length_m"] is not None
+        ]
+        if len(path_lens) < 3:
+            continue
+        med_len = float(np.median(path_lens))
+        for r in runs_data:
+            sm = r["segments"][i]
+            if not sm["complete"] or sm["path_length_m"] is None:
+                continue
+            pl = float(sm["path_length_m"])
+            max_off = float(sm.get("max_abs_offset_m") or 0.0)
+            is_shortcut = (pl < 0.84 * med_len and (med_len - pl) >= 6.0) or (
+                max_off > 9.0 and pl < 0.90 * med_len
+            )
+            sm["off_course"] = bool(is_shortcut)
+
+    for r in runs_data:
+        r["suspected_off_course"] = any(sm.get("off_course") for sm in r["segments"])
 
     # 1. Per-run vs best-run segment deltas, exact path-vs-speed decomposition, and braking point deltas
     if best_run is not None:
@@ -1062,19 +1094,15 @@ def enrich_cross_run_comparisons(
             # Per-segment decomposition
             for i, sm in enumerate(r["segments"]):
                 bm = best_run["segments"][i]
-                if not sm["complete"] or not bm["complete"]:
+                if not eligible_segment(sm) or not eligible_segment(bm):
                     continue
                 dt_tot = sm["split_s"] - bm["split_s"]
                 sm["delta_vs_best_s"] = round(dt_tot, 4)
 
-                # Exact algebraic decomposition: t_A - t_B = 0.5*(1/v_A + 1/v_B)*(L_A - L_B) + 0.5*(L_A + L_B)*(1/v_A - 1/v_B)
-                la, lb = sm["path_length_m"], bm["path_length_m"]
-                ta, tb = sm["split_s"], bm["split_s"]
-                if la and lb and ta and tb and la > 0.5 and lb > 0.5:
-                    va = la / ta
-                    vb = lb / tb
-                    dt_dist = 0.5 * (1.0 / va + 1.0 / vb) * (la - lb)
-                    dt_spd = 0.5 * (la + lb) * (1.0 / va - 1.0 / vb)
+                components = split_components(sm, bm)
+                if components is not None:
+                    la, lb = sm["path_length_m"], bm["path_length_m"]
+                    dt_dist, dt_spd = components
                     sm["dt_from_distance_s"] = round(dt_dist, 4)
                     sm["dt_from_speed_s"] = round(dt_spd, 4)
 
@@ -1101,7 +1129,7 @@ def enrich_cross_run_comparisons(
     else:
         for r in runs_data:
             p = r["_proj"]
-            p["cum_delta_best_s"] = np.zeros(len(p["s_m"]), dtype=np.float64)
+            p["cum_delta_best_s"] = np.full(len(p["s_m"]), np.nan)
 
     # 2. Event-level braking zone table across runs
     for i, z in enumerate(event_braking_zones):
@@ -1130,40 +1158,14 @@ def enrich_cross_run_comparisons(
         z["median_brake_start_m"] = round(float(np.median(b_starts)), 1) if b_starts else z["start_m"]
         z["by_run"] = by_run
 
-    # 2b. Automatic off-course / shortcut detection (requires >= 3 runs covering a segment)
-    for i, seg in enumerate(segments):
-        path_lens = [
-            float(r["segments"][i]["path_length_m"])
-            for r in runs_data
-            if r["segments"][i]["complete"] and r["segments"][i]["path_length_m"] is not None
-        ]
-        if len(path_lens) < 3:
-            continue
-        med_len = float(np.median(path_lens))
-        for r in runs_data:
-            sm = r["segments"][i]
-            if not sm["complete"] or sm["path_length_m"] is None:
-                continue
-            pl = float(sm["path_length_m"])
-            max_off = float(sm.get("max_abs_offset_m") or 0.0)
-            is_shortcut = (pl < 0.84 * med_len and (med_len - pl) >= 6.0) or (
-                max_off > 9.0 and pl < 0.90 * med_len
-            )
-            sm["off_course"] = bool(is_shortcut)
-
-    for r in runs_data:
-        r["suspected_off_course"] = any(sm.get("off_course") for sm in r["segments"])
-
     # 3. Event-level multi-run line comparison ("which line does what") per segment
-    eligible_runs = [r for r in runs_data if (not r["dnf"]) and (r["cone_penalties"] == 0) and (not r["excluded"])]
-    if not eligible_runs:
-        eligible_runs = runs_data
+    eligible_runs = [r for r in runs_data if eligible_source(r)]
 
     for i, seg in enumerate(segments):
         cands = [
             (r, r["segments"][i])
             for r in eligible_runs
-            if r["segments"][i]["complete"] and not r["segments"][i].get("off_course")
+            if eligible_segment(r["segments"][i])
         ]
         if len(cands) < 2 or seg["type"] == "straight":
             seg["line_comparison"] = None
@@ -1186,7 +1188,7 @@ def enrich_cross_run_comparisons(
         if i + 1 < len(segments):
             t_next = tight_r["segments"][i + 1]
             w_next = wide_r["segments"][i + 1]
-            if t_next["complete"] and w_next["complete"]:
+            if eligible_segment(t_next) and eligible_segment(w_next):
                 t_pair = tight_m["split_s"] + t_next["split_s"]
                 w_pair = wide_m["split_s"] + w_next["split_s"]
                 pair_winner = {
@@ -1237,566 +1239,3 @@ def enrich_cross_run_comparisons(
             "coupled_pair": pair_winner,
             "summary": summary,
         }
-
-
-def _parse_run_wall_ts(start_wall_iso: str | None, clock_str: str | None) -> float | None:
-    """Parse run wall-clock timestamp in seconds for chronological cooldown & heat detection."""
-    if start_wall_iso and isinstance(start_wall_iso, str):
-        try:
-            return datetime.fromisoformat(start_wall_iso.replace("Z", "+00:00")).timestamp()
-        except ValueError:
-            pass
-    if clock_str and isinstance(clock_str, str):
-        parts = clock_str.strip().split(":")
-        if len(parts) == 3:
-            try:
-                return int(parts[0]) * 3600.0 + int(parts[1]) * 60.0 + float(parts[2])
-            except ValueError:
-                pass
-    return None
-
-
-def _compute_run_wot_power(
-    sig: dict[str, Any],
-    lo_t: float,
-    hi_t: float,
-) -> tuple[float | None, float | None, float | None]:
-    """Compute sustained straight-line WOT wheel power (W/kg) across high/P90/mid speed bands.
-
-    Requires pedal >= 98% continuously for >= 0.25 s strictly within gap-free blocks, using exact
-    interior 0.25 s finite-difference dv/dt + aerodynamic & rolling-resistance drag (zero ramp-in
-    or lift-off bleed, and rejects mid-slalom yaw-whip / stability-control torque-cut frames).
-    """
-    t = sig["t_s"]
-    v = sig["speed_mps"]
-    lat = sig["lat_g"]
-    ped = sig["pedal_pct"]
-    steer = sig["steer_deg"]
-    st_rate = np.abs(sig["steer_rate_deg_s"])
-    valid_step = sig["valid_step"]
-    n = len(t)
-    if n < 6:
-        return None, None, None
-
-    aero_k = 0.5 * AIR_DENSITY_KGM3 * AERO_CDA_M2 / VEHICLE_MASS_KG
-    a_drag = TIRE_CRR * STANDARD_GRAVITY + aero_k * (v ** 2)
-
-    p_wkg = np.full(n, np.nan, dtype=np.float64)
-    dv_arr = np.full(n, np.nan, dtype=np.float64)
-    for blk in _continuous_blocks(n, valid_step):
-        if len(blk) < 4:
-            continue
-        w = (ped[blk] >= 98.0) & (t[blk] >= lo_t) & (t[blk] <= hi_t)
-        if not np.any(w):
-            continue
-        ch = np.diff(np.r_[0, w.astype(np.int8), 0])
-        for a_i, b_i in zip(np.flatnonzero(ch == 1), np.flatnonzero(ch == -1) - 1):
-            sub = blk[a_i : b_i + 1]
-            ts = t[sub]
-            vs_sub = v[sub]
-            if len(sub) < 4 or (ts[-1] - ts[0]) < 0.25:
-                continue
-            ok_in = (ts - 0.125 >= ts[0] - 1e-6) & (ts + 0.125 <= ts[-1] + 1e-6)
-            if not np.any(ok_in):
-                continue
-            v_lo = np.interp(ts[ok_in] - 0.125, ts, vs_sub)
-            v_hi = np.interp(ts[ok_in] + 0.125, ts, vs_sub)
-            dv_in = (v_hi - v_lo) / 0.25
-            dv_arr[sub[ok_in]] = dv_in
-            p_wkg[sub[ok_in]] = vs_sub[ok_in] * (dv_in + a_drag[sub[ok_in]])
-
-    straight_wot = (
-        np.isfinite(p_wkg)
-        & (np.abs(lat) < 0.28)
-        & (np.abs(steer) < 25.0)
-        & (st_rate < 140.0)
-        & (dv_arr >= 2.4)
-    )
-    hi_mask = straight_wot & (v >= 20.12) & (v <= 26.5)    # 45-59 mph
-    p90_mask = straight_wot & (v >= 13.86) & (v <= 26.5)   # 31-59 mph
-    mid_mask = straight_wot & (v >= 13.41) & (v < 20.12)   # 30-45 mph
-
-    p_hi = float(np.median(p_wkg[hi_mask])) if int(np.sum(hi_mask)) >= 2 else None
-    p_p90 = float(np.percentile(p_wkg[p90_mask], 90.0)) if int(np.sum(p90_mask)) >= 4 else None
-    p_mid = float(np.median(p_wkg[mid_mask])) if int(np.sum(mid_mask)) >= 3 else None
-    return p_hi, p_p90, p_mid
-
-
-def compute_session_trends(
-    runs_data: list[dict[str, Any]],
-    bundle_runs: list[dict[str, Any]],
-    event_grip_envelope: dict[str, float] | None,
-) -> dict[str, Any]:
-    """Compute physics-pure chronological Session Health trends (Tire Grip, Front Bite & EV Power)."""
-    empty_out: dict[str, Any] = {
-        "vehicle_mass_kg": VEHICLE_MASS_KG,
-        "heat_break_min": HEAT_BREAK_MIN,
-        "peak_grip_run_id": None,
-        "peak_grip_label": None,
-        "peak_grip_index": None,
-        "heat_comparison": None,
-        "alerts": [],
-        "runs": [],
-    }
-    if not runs_data:
-        return empty_out
-
-    env = event_grip_envelope or {}
-    k_ack = float(env.get("ackermann_gain_deg_per_1pm") or 2400.0)
-
-    # Sight-lap threshold (>10% slower than fastest clean complete run when >= 4 clean complete runs exist)
-    clean_complete_times = [
-        float(r["telemetry_time_s"])
-        for r in runs_data
-        if (not r.get("is_partial"))
-        and (not r.get("dnf"))
-        and (not r.get("excluded"))
-        and (not r.get("suspected_off_course"))
-        and r.get("telemetry_time_s") is not None
-    ]
-    sight_thresh_s = (min(clean_complete_times) * 1.10) if len(clean_complete_times) >= 4 else None
-
-    bundle_by_id = {br["id"]: br for br in (bundle_runs or [])}
-
-    rows: list[dict[str, Any]] = []
-    prev_ts: float | None = None
-    cur_heat = 1
-
-    for r in runs_data:
-        rid = r["id"]
-        sig = r["_sig"]
-        proj = r["_proj"]
-        br = bundle_by_id.get(rid, r)
-
-        # Wall-clock cooldown & automatic heat detection
-        wall_ts = _parse_run_wall_ts(r.get("start_wall_iso"), r.get("clock"))
-        cooldown_min: float | None = None
-        if wall_ts is not None and prev_ts is not None:
-            dt_wall = wall_ts - prev_ts
-            if dt_wall < -43200.0:
-                dt_wall += 86400.0
-            if dt_wall >= 0.0:
-                cooldown_min = dt_wall / 60.0
-                if cooldown_min >= HEAT_BREAK_MIN:
-                    cur_heat += 1
-        if wall_ts is not None:
-            prev_ts = wall_ts
-
-        # Active on-course lap window [lap_lo_t, lap_hi_t]
-        valid_t = proj["t"][proj["valid_mask"]]
-        lap_lo_t = float(valid_t[0]) if len(valid_t) else float(sig["t_s"][0])
-        lap_hi_t = float(valid_t[-1]) if len(valid_t) else float(sig["t_s"][-1])
-
-        t = sig["t_s"]
-        valid = np.r_[sig["valid_step"], True]
-        in_lap = valid & (t >= lap_lo_t) & (t <= lap_hi_t)
-        v = sig["speed_mps"]
-        lat = sig["lat_g"]
-        lon = sig["lon_g"]
-        comb = sig["combined_g"]
-        ped = sig["pedal_pct"]
-        steer = sig["steer_deg"]
-        us = sig["understeer_deg"]
-
-        # 1. Active combined G P98 (comb > 0.45g)
-        comb_act = comb[in_lap & (comb > 0.45)]
-        comb_p98 = float(np.percentile(comb_act, 98.0)) if len(comb_act) >= 5 else None
-
-        # 2. Mean top-3 clean segment sustained 0.8s lateral G
-        seg_lat_peaks = sorted(
-            [
-                float(sm["sustained_08s_peak_g"])
-                for sm in r.get("segments", [])
-                if sm.get("complete")
-                and not sm.get("off_course")
-                and sm.get("sustained_08s_peak_g") is not None
-            ],
-            reverse=True,
-        )
-        lat_08s_top3 = float(np.mean(seg_lat_peaks[:3])) if seg_lat_peaks else None
-
-        # 3. Gap-isolated maximum 0.5s continuous braking G
-        brk_res = sustained_scalar_peak(
-            t, np.maximum(0.0, -lon), sig["valid_step"], lap_lo_t, lap_hi_t, window=0.5
-        )
-        brake_05s = float(brk_res[1]) if (brk_res is not None and brk_res[1] > 0.05) else None
-
-        # 4. Front Bite: median |lat_g| / max(expected_Ackermann_lat_g, 0.1) under hard cornering
-        steer_lag = np.interp(t - STEER_YAW_LEAD_S, t, sig["steer_smooth"])
-        expected_ack_lat_g = (v ** 2 * np.abs(steer_lag)) / max(k_ack * STANDARD_GRAVITY, 1.0)
-        bite_mask = in_lap & (v >= 10.0) & (np.abs(lat) >= 0.65) & (np.abs(steer) >= 25.0)
-        if int(np.sum(bite_mask)) >= 5:
-            bite_ratios = np.abs(lat[bite_mask]) / np.maximum(expected_ack_lat_g[bite_mask], 0.1)
-            front_bite = float(np.median(bite_ratios))
-        else:
-            front_bite = None
-
-        # 5. High-load understeer push P90 (|lat_g| >= 0.70g)
-        push_mask = in_lap & (np.abs(lat) >= 0.70) & (v >= 5.0)
-        push_p90 = float(np.percentile(us[push_mask], 90.0)) if int(np.sum(push_mask)) >= 5 else None
-
-        # 6. Corner-exit / WOT traction (P95 longitudinal G at WOT pedal >= 95%, v >= 5 m/s)
-        exit_mask = in_lap & (ped >= 95.0) & (v >= 5.0)
-        exit_wot = float(np.percentile(lon[exit_mask], 95.0)) if int(np.sum(exit_mask)) >= 5 else None
-
-        # 7. Sustained straight-line WOT wheel power (W/kg & kW)
-        p_hi, p_p90, p_mid = _compute_run_wot_power(sig, lap_lo_t, lap_hi_t)
-
-        telem_t = r.get("telemetry_time_s")
-        is_partial = bool(r.get("is_partial", False))
-        segs_r = r.get("segments") or []
-        missed_seg = (not is_partial) and bool(segs_r) and any(not sm.get("complete") for sm in segs_r)
-        off_course = bool(r.get("suspected_off_course", False)) or missed_seg
-        is_sight = bool(
-            (not is_partial)
-            and sight_thresh_s is not None
-            and telem_t is not None
-            and float(telem_t) > sight_thresh_s
-        )
-
-        rows.append(
-            {
-                "run_id": rid,
-                "label": r["label"],
-                "clock": r.get("clock") or "",
-                "heat": cur_heat,
-                "cooldown_min": round(cooldown_min, 1) if cooldown_min is not None else None,
-                "telemetry_time_s": round(float(telem_t), 3) if telem_t is not None else None,
-                "official_time_s": br.get("official_time_s"),
-                "is_best": bool(r.get("is_best", False)),
-                "is_sight_lap": is_sight,
-                "off_course": off_course,
-                "comb_p98_g": round(comb_p98, 3) if comb_p98 is not None else None,
-                "lat_08s_top3_g": round(lat_08s_top3, 3) if lat_08s_top3 is not None else None,
-                "brake_05s_g": round(brake_05s, 3) if brake_05s is not None else None,
-                "front_bite": round(front_bite, 3) if front_bite is not None else None,
-                "push_p90_deg": round(push_p90, 1) if push_p90 is not None else None,
-                "exit_wot_g": round(exit_wot, 3) if exit_wot is not None else None,
-                "grip_index": None,
-                "wot_power_hi_wkg": round(p_hi, 1) if p_hi is not None else None,
-                "wot_power_hi_kw": round(p_hi * VEHICLE_MASS_KG / 1000.0, 1) if p_hi is not None else None,
-                "wot_power_p90_wkg": round(p_p90, 1) if p_p90 is not None else None,
-                "wot_power_p90_kw": round(p_p90 * VEHICLE_MASS_KG / 1000.0, 1) if p_p90 is not None else None,
-                "wot_power_mid_wkg": round(p_mid, 1) if p_mid is not None else None,
-                "tire_state": "optimal",
-                "_is_partial": is_partial,
-                "_dnf": bool(r.get("dnf", False)),
-                "_excluded": bool(r.get("excluded", False)),
-            }
-        )
-
-    # Compute normalized Grip Index (45% comb_p98 + 40% lat_08s_top3 + 15% brake_05s; 100 = clean non-sight-lap median)
-    base_pool = [
-        row for row in rows
-        if (not row["is_sight_lap"]) and (not row["off_course"]) and (not row["_is_partial"])
-        and (not row["_dnf"]) and (not row["_excluded"])
-    ]
-    if len(base_pool) < 2:
-        base_pool = [
-            row for row in rows
-            if (not row["is_sight_lap"]) and (not row["off_course"]) and (not row["_dnf"]) and (not row["_excluded"])
-        ]
-    if not base_pool:
-        base_pool = rows
-
-    def _med_key(pool: list[dict[str, Any]], key: str) -> float | None:
-        vals = [float(x[key]) for x in pool if x.get(key) is not None and float(x[key]) > 0.0]
-        return float(np.median(vals)) if vals else None
-
-    med_comb = _med_key(base_pool, "comb_p98_g") or _med_key(rows, "comb_p98_g")
-    med_lat = _med_key(base_pool, "lat_08s_top3_g") or _med_key(rows, "lat_08s_top3_g")
-    med_brk = _med_key(base_pool, "brake_05s_g") or _med_key(rows, "brake_05s_g")
-
-    for row in rows:
-        num = 0.0
-        den = 0.0
-        if row["comb_p98_g"] is not None and med_comb:
-            num += 0.45 * (row["comb_p98_g"] / med_comb)
-            den += 0.45
-        if row["lat_08s_top3_g"] is not None and med_lat:
-            num += 0.40 * (row["lat_08s_top3_g"] / med_lat)
-            den += 0.40
-        if row["brake_05s_g"] is not None and med_brk:
-            num += 0.15 * (row["brake_05s_g"] / med_brk)
-            den += 0.15
-        if den > 0.0:
-            row["grip_index"] = round(100.0 * (num / den), 1)
-
-    # Identify Peak Grip run among clean competitive runs
-    comp_rows = [
-        row for row in rows
-        if (not row["is_sight_lap"]) and (not row["off_course"]) and (not row["_dnf"]) and (not row["_excluded"])
-        and row["grip_index"] is not None
-    ]
-    comp_complete = [row for row in comp_rows if not row["_is_partial"]]
-    peak_pool = comp_complete if comp_complete else (comp_rows if comp_rows else [row for row in rows if row["grip_index"] is not None])
-    peak_row = max(peak_pool, key=lambda x: (float(x["grip_index"]), 1 if x["is_best"] else 0)) if peak_pool else None
-
-    peak_grip_run_id = peak_row["run_id"] if peak_row else None
-    peak_grip_label = peak_row["label"] if peak_row else None
-    peak_grip_index = peak_row["grip_index"] if peak_row else None
-    peak_bite = peak_row["front_bite"] if peak_row else None
-    peak_push = peak_row["push_p90_deg"] if peak_row else None
-
-    # Per-heat chronological state tagging (cold | warming | optimal | peak | fading | sight_lap | off_course)
-    fade_events: list[tuple[float, dict[str, Any], dict[str, Any]]] = []  # (drop_pts, faded_row, ref_peak_row)
-    seen_heat_peak: dict[int, dict[str, Any]] = {}
-    heat_comp_count: dict[int, int] = {}
-
-    for row in rows:
-        h = row["heat"]
-        if row["is_sight_lap"]:
-            row["tire_state"] = "sight_lap"
-            continue
-        if row["off_course"]:
-            row["tire_state"] = "off_course"
-            continue
-        heat_comp_count[h] = heat_comp_count.get(h, 0) + 1
-        g = row["grip_index"]
-
-        if len(comp_rows) <= 1:
-            row["tire_state"] = "optimal"
-            if g is not None:
-                seen_heat_peak[h] = row
-            continue
-
-        if row["run_id"] == peak_grip_run_id:
-            row["tire_state"] = "peak"
-            seen_heat_peak[h] = row
-            continue
-
-        # Check late-heat fade: grip dropped >= 2.0 pts from an earlier peak in this heat with rising push_p90_deg
-        ref_hp = seen_heat_peak.get(h)
-        is_fading = False
-        if ref_hp is not None and g is not None and ref_hp["grip_index"] is not None:
-            drop_pts = float(ref_hp["grip_index"]) - float(g)
-            push_rose = (
-                row["push_p90_deg"] is not None
-                and ref_hp["push_p90_deg"] is not None
-                and (float(row["push_p90_deg"]) - float(ref_hp["push_p90_deg"])) >= 3.0
-            )
-            bite_fell = (
-                row["front_bite"] is not None
-                and ref_hp["front_bite"] is not None
-                and (float(ref_hp["front_bite"]) - float(row["front_bite"])) >= 0.025
-            )
-            if drop_pts >= 2.0 and (push_rose or bite_fell):
-                is_fading = True
-                fade_events.append((drop_pts, row, ref_hp))
-
-        if is_fading:
-            row["tire_state"] = "fading"
-        elif g is None:
-            row["tire_state"] = "warming"
-        else:
-            bite_low = (
-                peak_bite is not None
-                and row["front_bite"] is not None
-                and (float(peak_bite) - float(row["front_bite"])) >= 0.06
-            )
-            push_high = (
-                peak_push is not None
-                and row["push_p90_deg"] is not None
-                and (float(row["push_p90_deg"]) - float(peak_push)) >= 12.0
-            )
-            if heat_comp_count[h] == 1 and h == 1 and (g < 99.2 or (bite_low and push_high)):
-                row["tire_state"] = "cold"
-            elif g < 99.4 or (bite_low and push_high):
-                row["tire_state"] = "warming"
-            else:
-                row["tire_state"] = "optimal"
-
-        if g is not None and (ref_hp is None or float(g) > float(ref_hp["grip_index"])):
-            seen_heat_peak[h] = row
-
-    # Heat-over-heat comparison (early_heat vs late_heat when >= 2 heats have valid runs)
-    heat_ids = sorted({row["heat"] for row in comp_rows})
-    heat_comparison: dict[str, Any] | None = None
-    hc_details: dict[str, Any] = {}
-    if len(heat_ids) >= 2:
-        early_h, late_h = heat_ids[0], heat_ids[-1]
-        e_rows = [row for row in comp_rows if row["heat"] == early_h]
-        l_rows = [row for row in comp_rows if row["heat"] == late_h]
-
-        def _mean_key(pool: list[dict[str, Any]], key: str) -> float | None:
-            vals = [float(x[key]) for x in pool if x.get(key) is not None]
-            return float(np.mean(vals)) if vals else None
-
-        e_grip, l_grip = _mean_key(e_rows, "grip_index"), _mean_key(l_rows, "grip_index")
-        e_bite, l_bite = _mean_key(e_rows, "front_bite"), _mean_key(l_rows, "front_bite")
-        e_push, l_push = _mean_key(e_rows, "push_p90_deg"), _mean_key(l_rows, "push_p90_deg")
-        e_hi, l_hi = _mean_key(e_rows, "wot_power_hi_wkg"), _mean_key(l_rows, "wot_power_hi_wkg")
-        e_mid, l_mid = _mean_key(e_rows, "wot_power_mid_wkg"), _mean_key(l_rows, "wot_power_mid_wkg")
-
-        def _pct_delta(a: float | None, b: float | None) -> float | None:
-            if a is None or b is None or abs(a) < 1e-6:
-                return None
-            return round(100.0 * (b - a) / a, 1)
-
-        heat_comparison = {
-            "early_heat": early_h,
-            "late_heat": late_h,
-            "grip_delta_pct": _pct_delta(e_grip, l_grip),
-            "bite_delta_pct": _pct_delta(e_bite, l_bite),
-            "push_delta_deg": round(l_push - e_push, 1) if (e_push is not None and l_push is not None) else None,
-            "hi_power_delta_pct": _pct_delta(e_hi, l_hi),
-            "mid_power_delta_pct": _pct_delta(e_mid, l_mid),
-        }
-        hc_details = {
-            "e_bite": e_bite, "l_bite": l_bite,
-            "e_push": e_push, "l_push": l_push,
-            "e_hi": e_hi, "l_hi": l_hi,
-            "l_rows": l_rows,
-        }
-
-    # Concise, evidence-backed session alerts
-    alerts: list[dict[str, Any]] = []
-    if len(comp_rows) <= 1 and rows:
-        r0 = comp_rows[0] if comp_rows else rows[0]
-        parts = []
-        if r0["comb_p98_g"] is not None:
-            parts.append(f"P98 {r0['comb_p98_g']:.2f}g")
-        if r0["front_bite"] is not None:
-            parts.append(f"front bite {r0['front_bite']:.2f}")
-        if r0["wot_power_p90_kw"] is not None:
-            parts.append(f"P90 WOT {r0['wot_power_p90_kw']:.0f} kW")
-        alerts.append(
-            {
-                "type": "info",
-                "title": f"Heat 1 Baseline Recorded ({r0['label']})",
-                "detail": (
-                    f"Session baseline set at 100.0 Grip Index ({' · '.join(parts)}). "
-                    f"Upload Heat 2+ runs to track tire warm-up, front bite, fade, and EV SoC power."
-                ),
-                "run_id": r0["run_id"],
-            }
-        )
-    else:
-        # 1. Peak Grip Window
-        if peak_row is not None and peak_grip_index is not None:
-            metric_bits = []
-            if peak_row["comb_p98_g"] is not None:
-                metric_bits.append(f"P98 {peak_row['comb_p98_g']:.2f}g")
-            if peak_row["lat_08s_top3_g"] is not None:
-                metric_bits.append(f"0.8s lat {peak_row['lat_08s_top3_g']:.2f}g")
-            if peak_row["brake_05s_g"] is not None:
-                metric_bits.append(f"0.5s brake {peak_row['brake_05s_g']:.2f}g")
-            best_note = " — also your fastest lap!" if peak_row["is_best"] else "."
-            alerts.append(
-                {
-                    "type": "peak",
-                    "title": f"Peak Grip: {peak_row['label']} ({peak_grip_index:.1f})",
-                    "detail": f"Highest composite grip in Heat {peak_row['heat']} ({' · '.join(metric_bits)}){best_note}",
-                    "run_id": peak_row["run_id"],
-                }
-            )
-
-        # 2. Heat-over-Heat Front Bite / Push shift
-        if heat_comparison is not None:
-            bd = heat_comparison.get("bite_delta_pct")
-            pd = heat_comparison.get("push_delta_deg")
-            early_h = heat_comparison["early_heat"]
-            late_h = heat_comparison["late_heat"]
-            l_rows = hc_details.get("l_rows") or []
-            rep_late = max(l_rows, key=lambda x: float(x["grip_index"] or 0.0)) if l_rows else peak_row
-            if (bd is not None and abs(bd) >= 5.0) or (pd is not None and abs(pd) >= 8.0):
-                e_b, l_b = hc_details.get("e_bite"), hc_details.get("l_bite")
-                e_p, l_p = hc_details.get("e_push"), hc_details.get("l_push")
-                improved = (bd is not None and bd > 0) or (pd is not None and pd < 0)
-                if improved:
-                    title_bits = []
-                    if bd is not None:
-                        title_bits.append(f"{bd:+.1f}% Bite")
-                    if pd is not None:
-                        title_bits.append(f"{pd:+.0f}° Push")
-                    alerts.append(
-                        {
-                            "type": "bite",
-                            "title": f"Heat {late_h} Front-End Sharpened ({', '.join(title_bits)})",
-                            "detail": (
-                                f"Heat {early_h} → Heat {late_h}: front bite {e_b:.2f} → {l_b:.2f} and "
-                                f"P90 understeer {e_p:.0f}° → {l_p:.0f}° as tires and asphalt came into the grip window."
-                                if (e_b and l_b and e_p is not None and l_p is not None)
-                                else f"Front turn-in response sharpened from Heat {early_h} to Heat {late_h}."
-                            ),
-                            "run_id": rep_late["run_id"] if rep_late else peak_grip_run_id,
-                        }
-                    )
-                else:
-                    alerts.append(
-                        {
-                            "type": "bite",
-                            "title": f"Heat {late_h} Front Push Climbed ({pd:+.0f}°)" if pd is not None else f"Heat {late_h} Front Bite Dropped ({bd:+.1f}%)",
-                            "detail": (
-                                f"Heat {early_h} → Heat {late_h}: front bite slipped {e_b:.2f} → {l_b:.2f} "
-                                f"(P90 push {e_p:.0f}° → {l_p:.0f}°). Bleed hot front PSI or inspect surface grip."
-                                if (e_b and l_b and e_p is not None and l_p is not None)
-                                else f"Front-end understeer increased from Heat {early_h} to Heat {late_h}."
-                            ),
-                            "run_id": rep_late["run_id"] if rep_late else peak_grip_run_id,
-                        }
-                    )
-
-        # 3. Late-heat tire heat-soak / hot-PSI fade alert
-        if fade_events:
-            drop_pts, f_row, ref_hp = max(fade_events, key=lambda x: x[0])
-            push_txt = ""
-            if f_row["push_p90_deg"] is not None and ref_hp["push_p90_deg"] is not None:
-                d_push = f_row["push_p90_deg"] - ref_hp["push_p90_deg"]
-                push_txt = f", {d_push:+.0f}° push ({ref_hp['push_p90_deg']:.0f}° → {f_row['push_p90_deg']:.0f}°)"
-            cd_txt = f" after {f_row['cooldown_min']:.0f}m cooldown" if f_row["cooldown_min"] is not None else ""
-            alerts.append(
-                {
-                    "type": "fade",
-                    "title": f"Tire Fade on {f_row['label']} (−{drop_pts:.1f} Grip)",
-                    "detail": (
-                        f"Grip Index fell {ref_hp['grip_index']:.1f} ({ref_hp['label']}) → {f_row['grip_index']:.1f}"
-                        f"{push_txt}{cd_txt} — check hot tire PSI / spray tires for heat-soak."
-                    ),
-                    "run_id": f_row["run_id"],
-                }
-            )
-
-        # 4. High-speed EV SoC power sag alert (<= -2.5%)
-        if heat_comparison is not None:
-            hi_d = heat_comparison.get("hi_power_delta_pct")
-            mid_d = heat_comparison.get("mid_power_delta_pct")
-            if hi_d is not None and hi_d <= -2.5:
-                early_h = heat_comparison["early_heat"]
-                late_h = heat_comparison["late_heat"]
-                e_hi, l_hi = hc_details.get("e_hi"), hc_details.get("l_hi")
-                l_rows = hc_details.get("l_rows") or []
-                pwr_rows = [x for x in l_rows if x.get("wot_power_hi_wkg") is not None]
-                rep_pwr = pwr_rows[-1] if pwr_rows else (l_rows[-1] if l_rows else peak_row)
-                e_kw = e_hi * VEHICLE_MASS_KG / 1000.0 if e_hi else 0.0
-                l_kw = l_hi * VEHICLE_MASS_KG / 1000.0 if l_hi else 0.0
-                if mid_d is None:
-                    mid_note = ""
-                elif mid_d <= -2.5:
-                    mid_note = f" Mid-speed (30–45 mph) also dipped {mid_d:.1f}%."
-                else:
-                    mid_note = f" Mid-speed (30–45 mph) held {mid_d:+.1f}%."
-                alerts.append(
-                    {
-                        "type": "power",
-                        "title": f"EV High-Speed Power {hi_d:.1f}% in Heat {late_h}",
-                        "detail": (
-                            f"Sustained >45 mph WOT wheel power dipped {e_kw:.0f} → {l_kw:.0f} kW "
-                            f"({e_hi:.1f} → {l_hi:.1f} W/kg) from Heat {early_h} to Heat {late_h} — typical lower-SoC battery sag.{mid_note}"
-                        ),
-                        "run_id": rep_pwr["run_id"] if rep_pwr else peak_grip_run_id,
-                    }
-                )
-
-    # Strip internal scratch keys before returning
-    clean_rows = [{k: v for k, v in row.items() if not k.startswith("_")} for row in rows]
-    return {
-        "vehicle_mass_kg": VEHICLE_MASS_KG,
-        "heat_break_min": HEAT_BREAK_MIN,
-        "peak_grip_run_id": peak_grip_run_id,
-        "peak_grip_label": peak_grip_label,
-        "peak_grip_index": peak_grip_index,
-        "heat_comparison": heat_comparison,
-        "alerts": alerts,
-        "runs": clean_rows,
-    }

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 import numpy as np
 from scipy.linalg import solveh_banded
@@ -79,7 +79,7 @@ def _estimate_imu_calibration(stream: ChainedStream, fallback_ax_bias: float = 0
         if float(np.std(v_dh[clean])) > 1.5 and float(np.std(ax_zero[clean])) > 1.5:
             best_lag = 3
             best_corr = -1.0
-            n_m = len(ax_zero)
+            len(ax_zero)
             for lag in range(0, 6):
                 # positive lag means ax is delayed by `lag` frames relative to v*dh/dt
                 if lag == 0:
@@ -96,6 +96,57 @@ def _estimate_imu_calibration(stream: ChainedStream, fallback_ax_bias: float = 0
                 imu_delay = best_lag
 
     return ax_bias, ay_bias, int(imu_delay)
+
+
+# Consecutive 36 Hz packets and occlusions have different integration errors.
+# Only short, bounded joins have been checked against intact autocross turns.
+MAX_MOTION_BRIDGE_S = 0.75
+GAP_STEP_S = 0.12
+
+
+@dataclass
+class MotionSteps:
+    """Each time step contributes two body-frame offsets, one per endpoint."""
+
+    ends: np.ndarray
+    forward: np.ndarray
+    right: np.ndarray
+    sigma: np.ndarray
+
+    def world(self, heading):
+        angles = heading[self.ends]
+        s, c = np.sin(angles), np.cos(angles)
+        return self.forward * s + self.right * c, self.forward * c - self.right * s
+
+
+def motion_steps(k, dt, is_gap, speed, slip, lon_g, lat_g, sigma_m):
+    """Integrate wheel speed and sideslip, correcting short joins with the IMU.
+
+    The integral of cubic Hermite velocity is dt*(v0+v1)/2 + dt²*(a0-a1)/12.
+    Here the accelerations are body vectors, while velocity points along
+    heading + slip. Keeping each contribution in its own body frame also
+    gives exact yaw derivatives when the landmark solver rotates a pose.
+    """
+    ends = np.column_stack((k, k + 1))
+    stationary = np.all(speed[ends] < 0.15, axis=1)
+    span = np.where(stationary, 0.0, dt)[:, None]
+    ds = 0.5 * span * speed[ends]
+    forward = ds * np.cos(slip[ends])
+    right = ds * np.sin(slip[ends])
+
+    bridge = is_gap & (dt <= MAX_MOTION_BRIDGE_S) & ~stationary
+    bridge &= np.all(np.isfinite(lon_g[ends]) & np.isfinite(lat_g[ends]), axis=1)
+    join = ends[bridge]
+    coeff = span[bridge] ** 2 * (GRAVITY_MPS2 / 12.0) * np.array([1.0, -1.0])
+    forward[bridge] += coeff * lon_g[join]
+    right[bridge] += coeff * lat_g[join]
+
+    ordinary = np.where(stationary, 0.005, sigma_m)
+    # Across 0.58–0.75 s masked spans the per-axis displacement error was
+    # about 0.14–0.19 * dt² metres. Keep the independent step variance too.
+    drift = np.where(bridge, 0.20, 1.0) * dt**2
+    uncertain = np.hypot(ordinary * np.sqrt(np.maximum(1.0, dt * 36.0)), drift)
+    return MotionSteps(ends, forward, right, np.where(is_gap, uncertain, ordinary))
 
 
 def fuse_stream(
@@ -148,9 +199,11 @@ def fuse_stream(
     # Compensate IMU group delay for kinematic yaw integration
     ax_zero = stream.ax - ax_bias
     if imu_delay > 0 and n > imu_delay:
-        ax_corr = np.empty_like(ax_zero)
-        ax_corr[:-imu_delay] = ax_zero[imu_delay:]
-        ax_corr[-imu_delay:] = ax_zero[-1]
+        # Never borrow sensor samples across a missing packet or a clip join.
+        index = np.arange(n)
+        block_end = np.where(stream.is_gap_after!=0,index,n-1)
+        block_end = np.minimum.accumulate(block_end[::-1])[::-1]
+        ax_corr = ax_zero[np.minimum(index+imu_delay,block_end)]
     else:
         ax_corr = ax_zero
 
@@ -164,7 +217,7 @@ def fuse_stream(
         de_raw - dt * 0.5 * (v[:-1] * np.sin(h_rad_raw[:-1]) + v[1:] * np.sin(h_rad_raw[1:])),
         dn_raw - dt * 0.5 * (v[:-1] * np.cos(h_rad_raw[:-1]) + v[1:] * np.cos(h_rad_raw[1:])),
     )
-    is_gap = (dt >= 0.12) | (stream.is_gap_after[:-1] != 0)
+    is_gap = (dt >= GAP_STEP_S) | (stream.is_gap_after[:-1] != 0)
     cont_res = res_pos[~is_gap]
     raw_jumps_fixed = int((cont_res > 1.0).sum()) if len(cont_res) else 0
     max_raw_jump_m = float(cont_res.max()) if len(cont_res) else 0.0
@@ -232,13 +285,10 @@ def fuse_stream(
         psi = solveh_banded(ab, rhs, lower=False, overwrite_ab=False, overwrite_b=True)
 
     # --- Stage B: Banded-matrix IRLS 2D Position Smoother ---
-    de_kin = dt * 0.5 * (v[:-1] * np.sin(psi[:-1]) + v[1:] * np.sin(psi[1:]))
-    dn_kin = dt * 0.5 * (v[:-1] * np.cos(psi[:-1]) + v[1:] * np.cos(psi[1:]))
-    de_kin = np.where(stationary_step, 0.0, de_kin)
-    dn_kin = np.where(stationary_step, 0.0, dn_kin)
-
-    sigma_pos = np.where(is_gap, np.maximum(0.30, 1.5 * dt), np.where(stationary_step, 0.005, 0.022))
-    w_step_p = 1.0 / (sigma_pos ** 2)
+    steps = motion_steps(np.arange(n - 1), dt, is_gap, v, np.zeros_like(v), lon_g, lat_g, .022)
+    east, north = steps.world(psi)
+    de_kin, dn_kin = east.sum(axis=1), north.sum(axis=1)
+    w_step_p = 1.0 / steps.sigma**2
 
     e_est = np.r_[0.0, np.cumsum(de_kin)]
     n_est = np.r_[0.0, np.cumsum(dn_kin)]
@@ -399,14 +449,18 @@ def find_gate_crossings(
     g_h = np.array([math.sin(gate_heading_rad), math.cos(gate_heading_rad)], dtype=np.float64)
     delta = xy - g_xy
     fwd = delta @ g_h
-    ids = np.flatnonzero((fwd[:-1] < 0.0) & (fwd[1:] >= 0.0)) + 1
+    crossing = (fwd[:-1]<0.) & (fwd[1:]>=0.)
+    if len(crossing) and fwd[0]==0. and fwd[1]>0.:
+        crossing[0] = True
+    ids = np.flatnonzero(crossing)+1
     hits: List[Tuple[float, int, float]] = []
     for i in ids:
         if t_s[i] - t_s[i - 1] > 1.8:
             continue
         if max(speed_mps[i - 1], speed_mps[i]) < 0.8:
             continue
-        h_mid = 0.5 * (heading_rad[i - 1] + heading_rad[i])
+        dh = heading_rad[i] - heading_rad[i-1]
+        h_mid = heading_rad[i-1] + .5*math.atan2(math.sin(dh),math.cos(dh))
         if math.sin(h_mid) * g_h[0] + math.cos(h_mid) * g_h[1] < min_cos:
             continue
         denom = fwd[i] - fwd[i - 1]
@@ -669,4 +723,7 @@ def refine_consensus_centerline(
         heading_rad=round(float(h_grid[-1] % (2.0 * math.pi)), 6),
         s_m=round(course_length, 3),
     )
+    for key in ("start_gate","finish_gate"):
+        if course_ref[key].get("source") == "manual":
+            updated[key] = dict(course_ref[key], s_m=updated[key]["s_m"])
     return updated

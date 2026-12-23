@@ -3,31 +3,30 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-# Pick the newest compatible Python 3 (>=3.10)
-PY=""
-for cand in python3.12 python3.11 python3.13 python3.10 python3; do
-  if command -v "$cand" >/dev/null 2>&1; then
-    if "$cand" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+# The copy of requirements.txt is written last. Without it .venv is missing or unfinished.
+if [ ! -f ".venv/requirements.txt" ]; then
+  # The pinned packages have no wheels for Python 3.13 and newer.
+  PY=""
+  for cand in python3.12 python3.11 python3.10 python3; do
+    if "$cand" -c 'import sys; sys.exit(not (3, 10) <= sys.version_info[:2] <= (3, 12))' 2>/dev/null; then
       PY="$cand"
       break
     fi
+  done
+  if [ -z "$PY" ]; then
+    echo "Install Python 3.12, for example with brew install python@3.12. Versions 3.10 and 3.11 work too." >&2
+    exit 1
   fi
-done
-
-if [ -z "$PY" ]; then
-  echo "ERROR: Python 3.10+ not found. Install via Homebrew: brew install python@3.12" >&2
-  exit 1
+  echo "Creating .venv with $PY..."
+  "$PY" -m venv --clear .venv
 fi
 
-if [ ! -x ".venv/bin/python" ]; then
-  echo "[Apex Hunter] Creating virtual environment (.venv) with $PY..."
-  "$PY" -m venv .venv
-fi
-
-if ! .venv/bin/python -c "import numpy, scipy, cv2, PIL, imageio_ffmpeg" >/dev/null 2>&1; then
-  echo "[Apex Hunter] Installing cross-platform dependencies from requirements.txt..."
+# Install again whenever requirements.txt changes.
+if ! cmp -s requirements.txt .venv/requirements.txt; then
+  echo "Installing the dependencies from requirements.txt..."
   .venv/bin/python -m pip install --upgrade pip
   .venv/bin/python -m pip install -r requirements.txt
+  cp requirements.txt .venv/requirements.txt
 fi
 
-exec .venv/bin/python launch_app.py --event "CrazyTaxiway" "$@"
+exec .venv/bin/python launch_app.py "$@"

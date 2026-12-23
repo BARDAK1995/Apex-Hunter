@@ -1,18 +1,9 @@
-# Original recordings and generated media/caches remain local for every race.
-# Lightweight analyzed Apex Hunter JSON insights (no video streams or binary caches) are tracked.
-**/raw/
-**/excluded/
-**/processed/*
-!**/processed/raceapp/
-**/processed/raceapp/*
-!**/processed/raceapp/event_bundle.json
-!**/processed/raceapp/cone_map.json
-!**/processed/raceapp/course_reference.json
-!**/processed/raceapp/runs_manifest.json
-!**/processed/raceapp/runs/
-!**/processed/raceapp/runs/*.json
-!**/processed/raceapp/clearances/
-!**/processed/raceapp/clearances/*.json
+# The folders of an event stay on this computer, with its recordings, the driver's entries, the results and the caches.
+# The files of the three demo events are tracked. Add another file of theirs with git add -f.
+/*/raw/
+/*/excluded/
+/*/configs/
+/*/processed/
 *.mp4
 *.mov
 *.avi
@@ -27,6 +18,8 @@
 __pycache__/
 *.pyc
 .venv/
+/.ruff_cache/
+.apexhunter.lock
 .env
 *.csv.gz
 *.zip

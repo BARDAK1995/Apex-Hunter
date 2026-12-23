@@ -12,5 +12,16 @@
   "focal_length_px": 266.285272,
   "rectified_horizontal_fov_deg": 120,
   "source": "Equidistant radial calibration for Model 3 HW4 uncropped rear camera",
-  "scope": "Effective centered radial model for the Salem TestnTune full rear image. Straight-edge checks measure distortion in the sampled road region."
+  "scope": "Effective centered radial model for the full rear image. Straight-edge checks measure distortion in the sampled road region.",
+  "mount": {
+    "image_size_px": [
+      1448,
+      938
+    ],
+    "yaw_deg": 180.761969,
+    "pitch_deg": -33.347017,
+    "bank_deg": -1.058594,
+    "z_m": 0.894541
+  },
+  "mount_source": "Same Model 3 HW4 rear camera. Mount transferred from BacktoSchool pavement tracking. No adjustment to cone positions or timing results."
 }

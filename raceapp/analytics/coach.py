@@ -1,7 +1,10 @@
-"""Deterministic, evidence-backed motorsport coaching engine ranked by recoverable time."""
+"""Deterministic, evidence-backed motorsport coaching engine ranked by observed split differences."""
 from __future__ import annotations
 
 from typing import Any
+
+from .metrics import split_components
+from .ranking import eligible_segment, eligible_source
 
 FT_PER_M = 3.280839895
 
@@ -18,7 +21,7 @@ def _item(
     segment_name: str,
     category: str,
     severity: str,
-    potential_gain_s: float,
+    split_gap_s: float | None,
     headline: str,
     detail: str,
     focus_m: float,
@@ -32,7 +35,7 @@ def _item(
         "segment_name": segment_name,
         "category": category,
         "severity": severity,
-        "potential_gain_s": round(max(0.0, float(potential_gain_s)), 3),
+        "split_gap_s": round(split_gap_s, 4) if compare_run_id and split_gap_s is not None else None,
         "headline": headline,
         "detail": detail,
         "focus_m": round(float(focus_m), 1),
@@ -79,7 +82,7 @@ def generate_coaching(
                         segment_name=seg["name"],
                         category="line_clearance",
                         severity="info",
-                        potential_gain_s=0.0,
+                        split_gap_s=None,
                         headline=f"Possible off-course / shortcut detected in {seg['name']}",
                         detail=(
                             f"Path length ({sm['path_length_m']:.1f} m) was significantly shorter than consensus "
@@ -92,6 +95,8 @@ def generate_coaching(
                 sm["coaching"][0]["rank"] = 1
                 continue
 
+            if not eligible_segment(sm):
+                continue
             seg_items: list[dict[str, Any]] = []
             # Reference to compare against: prefer purple holder for this segment if different from self,
             # else best_clean_run if different from self.
@@ -99,7 +104,9 @@ def generate_coaching(
             if ref_id == r["id"] and best_clean_run_id and best_clean_run_id != r["id"]:
                 ref_id = best_clean_run_id
             ref_r = by_id.get(ref_id) if (ref_id and ref_id != r["id"]) else None
-            rm = ref_r["segments"][i] if (ref_r and ref_r["segments"][i]["complete"] and not ref_r["segments"][i].get("off_course")) else None
+            rm = ref_r["segments"][i] if ref_r and eligible_segment(ref_r["segments"][i]) else None
+            if rm is None:
+                ref_r = None
             ref_label = ref_r["label"] if ref_r else None
 
             dt_loss = float(sm["split_s"] - rm["split_s"]) if (rm and sm["split_s"] and rm["split_s"]) else 0.0
@@ -124,7 +131,7 @@ def generate_coaching(
                             segment_name=seg["name"],
                             category="braking",
                             severity="high" if dt_loss >= 0.15 else "medium",
-                            potential_gain_s=dt_loss,
+                            split_gap_s=dt_loss,
                             headline=f"Brake {early_m:.1f} m later into {seg['name']} (+{dt_loss:.2f}s)",
                             detail=(
                                 f"Compared to {ref_label}, you started braking {early_m:.1f} m earlier "
@@ -152,7 +159,7 @@ def generate_coaching(
                             segment_name=seg["name"],
                             category="braking",
                             severity="high" if dt_loss >= 0.15 else "medium",
-                            potential_gain_s=dt_loss,
+                            split_gap_s=dt_loss,
                             headline=f"Over-drove entry into {seg['name']} — hurt exit by {abs(dv_exit):.1f} mph",
                             detail=(
                                 f"Braked {abs(early_m):.1f} m later than {ref_label} "
@@ -178,7 +185,7 @@ def generate_coaching(
                             segment_name=seg["name"],
                             category="braking",
                             severity="medium",
-                            potential_gain_s=dt_loss * 0.7,
+                            split_gap_s=dt_loss,
                             headline=f"Carry trail-braking deeper into {seg['name']}",
                             detail=(
                                 f"{ref_label} blended braking with cornering for {ref_bz['trail_brake_dist_m']:.0f} m "
@@ -195,7 +202,7 @@ def generate_coaching(
 
             # Absolute braking-strength opportunity (works even on Heat 1 Run 1!)
             if rbz and rbz["braked"] and rbz["speed_drop_mph"] >= 10.0 and rbz["peak_decel_g"] < 0.72 * event_peak_brake and rbz["peak_decel_g"] < 0.85:
-                est_gain = min(0.25, max(0.04, 0.008 * rbz["braking_dist_m"] * (1.0 - rbz["peak_decel_g"] / max(event_peak_brake, 0.8))))
+
                 seg_items.append(
                     _item(
                         run_id=r["id"],
@@ -204,12 +211,12 @@ def generate_coaching(
                         segment_name=seg["name"],
                         category="braking",
                         severity="medium",
-                        potential_gain_s=est_gain,
-                        headline=f"Harder initial braking into {seg['name']} ({rbz['peak_decel_g']:.2f}g peak)",
+                        split_gap_s=dt_loss,
+                        headline=f"Compare braking into {seg['name']} ({rbz['peak_decel_g']:.2f}g peak)",
                         detail=(
                             f"Decelerated {rbz['speed_drop_mph']:.1f} mph over {rbz['braking_dist_m']:.0f} m at "
-                            f"{rbz['peak_decel_g']:.2f}g peak (car/surface capable of {event_peak_brake:.2f}g). "
-                            f"Firmer initial brake hit lets you brake later and shorten the braking zone."
+                            f"{rbz['peak_decel_g']:.2f}g peak (event peak {event_peak_brake:.2f}g). "
+                            f"Check approach speed and steering before comparing braking zones."
                         ),
                         focus_m=rbz["brake_start_m"],
                         metrics={"peak_decel_g": rbz["peak_decel_g"], "event_peak_brake_g": event_peak_brake},
@@ -261,7 +268,7 @@ def generate_coaching(
                             segment_name=seg["name"],
                             category="throttle_exit",
                             severity="high" if dt_loss >= 0.15 else "medium",
-                            potential_gain_s=dt_loss,
+                            split_gap_s=dt_loss,
                             headline=headline,
                             detail=f"Vs {ref_label}: " + "; ".join(extra_parts) + ". " + advice,
                             focus_m=sm["throttle_90_m"] or (seg["start_m"] if is_straight_like else apex_m),
@@ -279,7 +286,7 @@ def generate_coaching(
 
             # Wasted coasting/hesitation dead time (works even on single-run events!)
             if sm["coast_s"] >= 0.30 and seg["type"] != "straight":
-                est_gain = max(dt_loss * 0.5, min(0.25, sm["coast_s"] * 0.35))
+
                 seg_items.append(
                     _item(
                         run_id=r["id"],
@@ -288,11 +295,11 @@ def generate_coaching(
                         segment_name=seg["name"],
                         category="throttle_exit",
                         severity="medium" if sm["coast_s"] >= 0.45 else "info",
-                        potential_gain_s=est_gain,
-                        headline=f"Eliminate {sm['coast_s']:.2f}s coasting hesitation in {seg['name']}",
+                        split_gap_s=dt_loss,
+                        headline=f"Review {sm['coast_s']:.2f}s of coasting in {seg['name']}",
                         detail=(
                             f"Spent {sm['coast_s']:.2f}s off throttle and off brake below 0.48g lateral load. "
-                            f"Transition directly from light trail-braking/regen into maintenance throttle to keep the car settled."
+                            f"Check whether the pause coincides with a direction change or delayed pickup."
                         ),
                         focus_m=apex_m,
                         metrics={"coast_s": sm["coast_s"]},
@@ -311,11 +318,11 @@ def generate_coaching(
                         segment_name=seg["name"],
                         category="line_clearance",
                         severity="info",
-                        potential_gain_s=0.0,
-                        headline=f"Near-hit warning in {seg['name']}: {clr_txt} to cone",
+                        split_gap_s=None,
+                        headline=f"Check {seg['name']} · {clr_txt} estimated cone margin",
                         detail=(
-                            f"Car body passed within {clr_txt} on the {sm['clearance_side']} "
-                            f"side (cone {sm['nearest_cone_id'] or 'nearby'}). Great commitment, watch +2s cone penalty risk."
+                            f"The model estimates {clr_txt} clearance on the {sm['clearance_side']} "
+                            f"side (cone {sm['nearest_cone_id'] or 'nearby'}). Check the side and rear footage before scoring."
                         ),
                         focus_m=apex_m,
                         metrics={"min_clearance_m": clr_m, "cone_id": sm["nearest_cone_id"]},
@@ -324,7 +331,7 @@ def generate_coaching(
             if sm["apex_inside_room_m"] is not None and sm["apex_inside_room_m"] >= 0.55 and seg["type"] != "straight":
                 # Unused inside cone room at apex!
                 room = sm["apex_inside_room_m"]
-                est_gain = max(dt_loss, min(0.22, 0.08 * room)) if (dt_loss > 0.03 or rm is None) else min(0.15, 0.06 * room)
+
                 seg_items.append(
                     _item(
                         run_id=r["id"],
@@ -332,12 +339,12 @@ def generate_coaching(
                         segment_id=seg["id"],
                         segment_name=seg["name"],
                         category="line_clearance",
-                        severity="high" if (room >= 0.90 and est_gain >= 0.12) else "medium",
-                        potential_gain_s=est_gain,
-                        headline=f"Left {_fmt_room(room)} unused inside room at {seg['name']} apex",
+                        severity="high" if (room >= 0.90 and dt_loss >= 0.12) else "medium",
+                        split_gap_s=dt_loss,
+                        headline=f"Estimated {_fmt_room(room)} inside room at {seg['name']} apex",
                         detail=(
                             f"Inside car-to-cone margin near apex ({apex_m:.0f} m) was {_fmt_room(room)}. "
-                            f"Tightening closer to the inside apex cone shortens the arc and opens exit room for earlier throttle."
+                            f"Compare that margin in the side footage with your line into the next element."
                         ),
                         focus_m=apex_m,
                         metrics={"apex_inside_room_m": room, "apex_m": apex_m},
@@ -345,7 +352,7 @@ def generate_coaching(
                 )
             elif seg["subtype"] == "slalom" and sm["min_clearance_m"] is not None and sm["min_clearance_m"] >= 0.65:
                 room = sm["min_clearance_m"]
-                est_gain = max(dt_loss, min(0.20, 0.08 * room)) if (dt_loss > 0.03 or rm is None) else min(0.12, 0.05 * room)
+
                 seg_items.append(
                     _item(
                         run_id=r["id"],
@@ -354,11 +361,11 @@ def generate_coaching(
                         segment_name=seg["name"],
                         category="line_clearance",
                         severity="medium" if room >= 0.90 else "info",
-                        potential_gain_s=est_gain,
-                        headline=f"Tighten slalom line in {seg['name']} — closest cone {_fmt_room(room)} away",
+                        split_gap_s=dt_loss,
+                        headline=f"Check the slalom line in {seg['name']} — closest cone {_fmt_room(room)} away",
                         detail=(
                             f"Minimum clearance to slalom cones was {_fmt_room(room)}. "
-                            f"Brushing closer to the cones straightens your path and raises slalom speed."
+                            f"Use both repeaters to check whether the car passed each cone on the intended side."
                         ),
                         focus_m=apex_m,
                         metrics={"min_clearance_m": room},
@@ -366,9 +373,9 @@ def generate_coaching(
                 )
 
             # Path-length vs speed line tradeoff vs reference run
-            if rm is not None and dt_loss >= 0.05 and sm["dt_from_distance_s"] is not None and sm["dt_from_speed_s"] is not None:
-                dt_d = sm["dt_from_distance_s"]
-                dt_v = sm["dt_from_speed_s"]
+            components = split_components(sm, rm) if rm is not None and dt_loss >= 0.05 else None
+            if components is not None:
+                dt_d, dt_v = components
                 d_len = (sm["path_length_m"] - rm["path_length_m"]) if (sm["path_length_m"] and rm["path_length_m"]) else 0.0
                 if abs(d_len) >= 0.9 and dt_d >= 0.04:
                     seg_items.append(
@@ -379,7 +386,7 @@ def generate_coaching(
                             segment_name=seg["name"],
                             category="line_clearance",
                             severity="medium" if dt_d >= 0.10 else "info",
-                            potential_gain_s=dt_d,
+                            split_gap_s=dt_loss,
                             headline=f"Tighten line in {seg['name']} — drove +{d_len:.1f} m extra distance (+{dt_d:.2f}s)",
                             detail=(
                                 f"Path length was {sm['path_length_m']:.1f} m vs {ref_label}'s {rm['path_length_m']:.1f} m "
@@ -388,8 +395,8 @@ def generate_coaching(
                             focus_m=apex_m,
                             metrics={
                                 "extra_path_m": round(d_len, 2),
-                                "dt_from_distance_s": dt_d,
-                                "dt_from_speed_s": dt_v,
+                                "dt_from_distance_s": round(dt_d, 4),
+                                "dt_from_speed_s": round(dt_v, 4),
                             },
                         )
                     )
@@ -414,11 +421,11 @@ def generate_coaching(
                             segment_name=seg["name"],
                             category="grip_balance",
                             severity="high" if dt_loss >= 0.15 else "medium",
-                            potential_gain_s=dt_loss,
+                            split_gap_s=dt_loss,
                             headline=f"Carry +{abs(dv_apex):.1f} mph higher mid-corner speed in {seg['name']} (+{dt_loss:.2f}s)",
                             detail=(
                                 f"Minimum speed dropped to {sm['apex_mph']:.1f} mph vs {ref_label}'s {rm['apex_mph']:.1f} mph; "
-                                f"{grip_note}. Trust front grip and roll more speed to the apex."
+                                f"{grip_note}. Compare the entry line and brake release before judging apex speed."
                             ),
                             focus_m=apex_m,
                             metrics={
@@ -431,10 +438,10 @@ def generate_coaching(
                         )
                     )
 
-            # Front push / understeer diagnostic (works on single or multi-run!)
+            # A curvature mismatch alone cannot identify slip at either axle.
             if sm["understeer_p90_deg"] is not None and sm["understeer_p90_deg"] >= 22.0 and seg["type"] != "straight":
                 us = sm["understeer_p90_deg"]
-                est_gain = max(dt_loss * 0.5, 0.06) if dt_loss > 0 else 0.05
+
                 seg_items.append(
                     _item(
                         run_id=r["id"],
@@ -443,12 +450,12 @@ def generate_coaching(
                         segment_name=seg["name"],
                         category="grip_balance",
                         severity="medium" if us >= 30.0 else "info",
-                        potential_gain_s=est_gain,
-                        headline=f"Front tire push (+{us:.0f}° excess steering) in {seg['name']}",
+                        split_gap_s=dt_loss,
+                        headline=f"Check steering excess (+{us:.0f}°) in {seg['name']}",
                         detail=(
-                            f"90th-percentile steering angle exceeded neutral Ackermann curve by +{us:.0f}° "
-                            f"(peak wheel {sm['peak_steer_deg']:.0f}°). Avoid adding steering past front grip limit; "
-                            f"slow entry slightly or trail light regen to rotate before adding throttle."
+                            f"P90 wheel input was {us:.0f}° above the neutral curvature estimate "
+                            f"(peak wheel angle {sm['peak_steer_deg']:.0f}°). Compare turn-in and rotation on video. "
+                            "A transient can also cause this difference."
                         ),
                         focus_m=apex_m,
                         metrics={"understeer_p90_deg": us, "peak_steer_deg": sm["peak_steer_deg"]},
@@ -464,7 +471,7 @@ def generate_coaching(
                         segment_name=seg["name"],
                         category="grip_balance",
                         severity="info",
-                        potential_gain_s=max(0.03, dt_loss * 0.4),
+                        split_gap_s=None,
                         headline=f"Smooth out {sm['steer_reversals']} mid-corner steering corrections in {seg['name']}",
                         detail=(
                             f"Detected {sm['steer_reversals']} steering reversals inside a single-direction turn. "
@@ -485,8 +492,8 @@ def generate_coaching(
                         segment_name=seg["name"],
                         category="grip_balance",
                         severity="info",
-                        potential_gain_s=0.05,
-                        headline=f"Grip headroom available in {seg['name']} ({sm['traction_util_pct']:.0f}% G-G utilization)",
+                        split_gap_s=None,
+                        headline=f"Observed load in {seg['name']} ({sm['traction_util_pct']:.0f}% of reference G)",
                         detail=(
                             f"Average combined load used {sm['traction_util_pct']:.0f}% of the event's {event_p98_g:.2f}g grip envelope "
                             f"(entry {sm['entry_mph']:.1f} -> apex {sm['apex_mph']:.1f} -> exit {sm['exit_mph']:.1f} mph)."
@@ -497,7 +504,7 @@ def generate_coaching(
                 )
 
             # Rank segment coaching items
-            seg_items.sort(key=lambda x: (x["potential_gain_s"], sev_rank.get(x["severity"], 0)), reverse=True)
+            seg_items.sort(key=lambda x: ((x["split_gap_s"] or 0.0), sev_rank.get(x["severity"], 0)), reverse=True)
             for k, it in enumerate(seg_items, 1):
                 it["rank"] = k
             sm["coaching"] = seg_items[:4]
@@ -505,7 +512,7 @@ def generate_coaching(
 
         # Deduplicate per-run coaching: prioritize top 1 item per distinct segment first so one
         # high-loss corner doesn't crowd out actionable fixes on other corners, then fill up to 6.
-        run_items.sort(key=lambda x: (x["potential_gain_s"], sev_rank.get(x["severity"], 0)), reverse=True)
+        run_items.sort(key=lambda x: ((x["split_gap_s"] or 0.0), sev_rank.get(x["severity"], 0)), reverse=True)
         dedup_run: list[dict[str, Any]] = []
         seen_sc: set[tuple[str, str]] = set()
         seen_seg_run: set[str] = set()
@@ -533,7 +540,7 @@ def generate_coaching(
 
         # Guarantee at least one concrete coaching item on any complete run (never empty!)
         if not dedup_run:
-            complete_segs = [sm for sm in r["segments"] if sm["complete"] and sm["split_s"]]
+            complete_segs = [sm for sm in r["segments"] if eligible_segment(sm)]
             if complete_segs:
                 # Pick highest time-loss segment vs purple, else longest corner
                 target = max(
@@ -549,7 +556,7 @@ def generate_coaching(
                         segment_name=target["name"],
                         category="grip_balance",
                         severity="info",
-                        potential_gain_s=gain,
+                        split_gap_s=gain,
                         headline=f"Focus on {target['name']} ({target['entry_mph']:.1f} -> {target['apex_mph']:.1f} -> {target['exit_mph']:.1f} mph)",
                         detail=(
                             f"Split {target['split_s']:.2f}s, peak lateral load {target['peak_lat_g']:.2f}g, "
@@ -570,8 +577,6 @@ def generate_coaching(
     eligible_ordered = [r for r in runs_data if r["eligible"] and not r["is_partial"]]
     if eligible_ordered and eligible_ordered[-1]["id"] not in {fr["id"] for fr in focus_runs}:
         focus_runs.append(eligible_ordered[-1])
-    if not focus_runs and runs_data:
-        focus_runs.append(runs_data[-1])
 
     pool: list[dict[str, Any]] = []
     for fr in focus_runs:
@@ -586,12 +591,12 @@ def generate_coaching(
             if r["id"] in seen_fr:
                 continue
             for it in r["coaching"]:
-                if it["potential_gain_s"] >= 0.05 or it["severity"] == "high":
+                if (it["split_gap_s"] or 0.0) >= 0.05 or it["severity"] == "high":
                     copy_it = dict(it)
                     copy_it["run_label"] = r["label"]
                     pool.append(copy_it)
 
-    pool.sort(key=lambda x: (x["potential_gain_s"], sev_rank.get(x["severity"], 0)), reverse=True)
+    pool.sort(key=lambda x: ((x["split_gap_s"] or 0.0), sev_rank.get(x["severity"], 0)), reverse=True)
 
     summary: list[dict[str, Any]] = []
     seen_seg: set[str] = set()
@@ -621,9 +626,7 @@ def build_heat_playbook(
     """
     import numpy as np
 
-    clean_runs = [r for r in runs_data if (not r["dnf"]) and (r["cone_penalties"] == 0) and (not r["excluded"])]
-    if not clean_runs:
-        clean_runs = list(runs_data)
+    clean_runs = [r for r in runs_data if eligible_source(r)]
 
     # Filter out slow sight-lap / outlier runs (> 10% slower than session best) from playbook strategy contrasts
     # whenever >= 4 clean runs exist, so coaching reflects real competitive pace (sight laps still get per_run entries!).
@@ -633,7 +636,7 @@ def build_heat_playbook(
         for r in clean_runs
         if not r["is_partial"] and r["telemetry_time_s"] is not None
     ]
-    if len(clean_runs) >= 4 and complete_times:
+    if len(complete_times) >= 4:
         best_lap_t = min(complete_times)
         filtered = [
             r for r in clean_runs
@@ -654,14 +657,7 @@ def build_heat_playbook(
     for i, seg in enumerate(segments):
         sub = seg.get("subtype") or ""
         is_straight_like = seg.get("type") == "straight" or sub in ("launch", "straight", "chute")
-        cands = [
-            r for r in comp_runs
-            if r["segments"][i]["complete"]
-            and not r["segments"][i].get("off_course")
-            and (r["segments"][i]["split_s"] or 0.0) > 0.0
-        ]
-        if not cands:
-            cands = [r for r in clean_runs if r["segments"][i]["complete"] and (r["segments"][i]["split_s"] or 0.0) > 0.0]
+        cands = [r for r in comp_runs if eligible_segment(r["segments"][i])]
         if not cands:
             continue
 
@@ -678,12 +674,7 @@ def build_heat_playbook(
         pair_map: dict[str, float] = {}
 
         if coupled_next_seg is not None:
-            pair_cands = [
-                r for r in cands
-                if r["segments"][i + 1]["complete"]
-                and not r["segments"][i + 1].get("off_course")
-                and (r["segments"][i + 1]["split_s"] or 0.0) > 0.0
-            ]
+            pair_cands = [r for r in cands if eligible_segment(r["segments"][i + 1])]
             if len(pair_cands) >= 2:
                 exits = np.array([float(r["segments"][i]["exit_mph"] or 0.0) for r in pair_cands], dtype=float)
                 nxt_t = np.array([float(r["segments"][i + 1]["split_s"]) for r in pair_cands], dtype=float)
@@ -712,8 +703,8 @@ def build_heat_playbook(
                     coupled_worst_r = pair_sorted[-1]
                     coupled_swing_s = round(pair_map[coupled_worst_r["id"]] - pair_map[coupled_winner_r["id"]], 4)
 
-        consequence_s = round(max(split_spread_s, coupled_swing_s), 4)
         use_coupled = coupled_swing_s > split_spread_s + 0.02 and coupled_next_seg is not None
+        consequence_s = coupled_swing_s if use_coupled else split_spread_s
         win_r = coupled_winner_r if use_coupled else best_seg_r
         slow_r = coupled_worst_r if use_coupled else worst_seg_r
         wm = win_r["segments"][i]
@@ -731,101 +722,44 @@ def build_heat_playbook(
             if sbz.get("braked") and sbz.get("brake_start_m") is not None:
                 s_brk_m = sbz["brake_start_m"]
 
-        next_txt = f" into {coupled_next_seg['name']}" if (use_coupled and coupled_next_seg) else ""
-        swing_disp = consequence_s if consequence_s > 0 else split_spread_s
-
-        # Build Strategy Tag, Prescription, and 1-sentence Numeric Proof ("why")
-        if len(cands) < 2:
-            # Single-run Heat 1 Playbook (no multi-run spread yet — use physical headroom)
-            top_c = wm["coaching"][0] if wm.get("coaching") else None
-            consequence_s = round(float(top_c["potential_gain_s"]) if top_c else 0.0, 4)
-            if sub == "launch":
-                tag = "HARD LAUNCH"
-                prescription = "Commit to 100% throttle immediately off the launch and hold flat through the gate."
-            elif sub == "chute":
-                tag = "FLAT TO FINISH"
-                prescription = "Stay 100% throttle all the way past the finish beam."
-            elif is_straight_like:
-                tag = "FULL THROTTLE"
-                prescription = "Stay 100% flat until the braking marker."
-            elif wm.get("apex_inside_room_m") is not None and wm["apex_inside_room_m"] >= 0.55:
-                tag = "STAY TIGHT INSIDE"
-                prescription = f"Tighten closer to inside apex cone — left {_fmt_room(wm['apex_inside_room_m'])} unused inside room."
-            elif top_c and top_c["category"] == "braking":
-                tag = "BRAKE HARDER · LATER"
-                prescription = top_c["headline"]
-            elif sub == "slalom":
-                tag = "RHYTHMIC SLALOM"
-                prescription = f"Hold smooth cadence ({wm['apex_mph']:.1f} mph min, {wm['exit_mph']:.1f} mph exit) and commit to throttle early."
-            else:
-                tag = "BENCHMARK CORNER"
-                prescription = f"Baseline {wm['entry_mph']:.1f} → {wm['apex_mph']:.1f} → {wm['exit_mph']:.1f} mph ({wm['split_s']:.2f}s); test earlier throttle on next run."
-            why = (
-                f"Heat 1 baseline ({win_r['label']}): {wm['split_s']:.2f}s split, "
-                f"entry {wm['entry_mph']:.1f} / apex {wm['apex_mph']:.1f} / exit {wm['exit_mph']:.1f} mph"
-                + (f", sustained {wm['sustained_08s_peak_g']:.2f}g" if wm.get("sustained_08s_peak_g") else "")
-                + (f", inside room {_fmt_room(wm['apex_inside_room_m'])}" if wm.get("apex_inside_room_m") is not None else "")
-                + "."
-            )
+        # A single pass is a baseline. The spread refers to precisely the
+        # runs and section(s) displayed, and cannot be added across sections.
+        if len(cands) == 1:
+            tag = "BASELINE"
+            prescription = f"Compare the next pass with {win_r['label']} at the same stations."
+            why = (f"One usable split of {wm['split_s']:.2f}s. Entry {wm['entry_mph']:.1f}, "
+                   f"apex {wm['apex_mph']:.1f} and exit {wm['exit_mph']:.1f} mph.")
         else:
-            d_entry = float((wm["entry_mph"] or 0.0) - (sm_slow["entry_mph"] or 0.0))
-            d_apex = float((wm["apex_mph"] or 0.0) - (sm_slow["apex_mph"] or 0.0))
-            d_exit = float((wm["exit_mph"] or 0.0) - (sm_slow["exit_mph"] or 0.0))
-            d_len = float((wm["path_length_m"] or 0.0) - (sm_slow["path_length_m"] or 0.0))
-            d_wot = float((wm["full_throttle_pct"] or 0.0) - (sm_slow["full_throttle_pct"] or 0.0))
-            d_in = (
-                float(wm["inside_apex_offset_m"] - sm_slow["inside_apex_offset_m"])
-                if (wm.get("inside_apex_offset_m") is not None and sm_slow.get("inside_apex_offset_m") is not None)
-                else 0.0
-            )
-            d_brk_raw = (float(s_brk_m - w_brk_m)) if (w_brk_m is not None and s_brk_m is not None) else 0.0
-            # Only compare braking markers that belong to the same braking zone (within 35 m)
-            d_brk_early = d_brk_raw if abs(d_brk_raw) <= 35.0 else 0.0
-
-            if sub == "launch":
-                tag = "HARD LAUNCH"
-                prescription = f"Hit 100% throttle immediately off the line ({wm['full_throttle_pct']:.0f}% WOT, −{swing_disp:.2f}s swing)."
-            elif sub == "chute":
-                tag = "FLAT TO FINISH"
-                prescription = f"Hold 100% throttle all the way past the finish line ({wm['exit_mph']:.1f} mph exit, −{swing_disp:.2f}s)."
-            elif is_straight_like:
-                tag = "FULL THROTTLE"
-                prescription = f"Maximize corner exit and stay flat until braking ({wm['exit_mph']:.1f} mph, −{swing_disp:.2f}s)."
-            elif (d_brk_early >= 3.0 or d_entry <= -1.0) and d_exit >= 2.0:
-                if d_in >= 0.40 or d_len <= -0.60:
-                    tag = "SLOW ENTRY · STAY INSIDE"
-                    brk_clause = f"Brake {d_brk_early:.0f}m earlier" if d_brk_early >= 3.0 else "Enter slightly slower"
-                    prescription = f"{brk_clause} & stay tight inside to unlock +{d_exit:.1f} mph exit{next_txt} (−{swing_disp:.2f}s)."
-                else:
-                    tag = "SLOW ENTRY · OPEN EXIT"
-                    brk_clause = f"Brake {d_brk_early:.0f}m earlier" if d_brk_early >= 3.0 else "Slow entry slightly"
-                    prescription = f"{brk_clause} to rotate early and unlock +{d_exit:.1f} mph exit{next_txt} (−{swing_disp:.2f}s)."
-            elif (d_len <= -1.2 or d_in >= 0.55) and (d_exit >= -0.8 or use_coupled or split_spread_s >= 0.15):
-                if d_exit >= 2.0 and use_coupled:
-                    tag = "STAY TIGHT · OPEN EXIT"
-                    prescription = f"Hug the inside apex (−{abs(d_len):.1f}m shorter arc) for +{d_exit:.1f} mph exit{next_txt} (−{swing_disp:.2f}s)."
-                else:
-                    tag = "STAY TIGHT INSIDE"
-                    exit_txt = f" & +{d_exit:.1f} mph exit" if d_exit >= 1.0 else ""
-                    prescription = f"Stay tight inside — saved {abs(d_len):.1f}m path{exit_txt} (−{swing_disp:.2f}s)."
-            elif d_wot >= 18.0 and d_exit >= 1.8:
-                tag = "FULL THROTTLE EXIT"
-                prescription = f"Commit to full throttle earlier ({wm['full_throttle_pct']:.0f}% vs {sm_slow['full_throttle_pct']:.0f}% WOT) for +{d_exit:.1f} mph exit (−{swing_disp:.2f}s)."
-            elif d_brk_early <= -2.5 and d_exit >= -0.5:
-                tag = "BRAKE LATER · TRAIL IN"
-                prescription = f"Brake {abs(d_brk_early):.0f}m later (at {w_brk_m:.0f}m) and carry +{max(0.0, d_exit):.1f} mph through exit (−{swing_disp:.2f}s)."
-            elif (d_len >= 0.7 or d_in <= -0.45) and (d_apex >= 1.0 or d_exit >= 1.5):
-                tag = "WIDE ARC · CARRY SPEED"
-                prescription = f"Use a slightly wider arc to carry +{max(d_apex, d_exit):.1f} mph through apex/exit (−{swing_disp:.2f}s)."
-            elif sub == "slalom":
-                tag = "RHYTHMIC SLALOM"
-                prescription = f"Keep rhythm tight & stay on throttle ({wm['apex_mph']:.1f} mph min, {wm['exit_mph']:.1f} mph exit, −{swing_disp:.2f}s)."
+            d_len = wm["path_length_m"] - sm_slow["path_length_m"] if (
+                wm["path_length_m"] is not None and sm_slow["path_length_m"] is not None) else 0.0
+            d_brk = s_brk_m - w_brk_m if s_brk_m is not None and w_brk_m is not None else 0.0
+            d_brk_early = d_brk if abs(d_brk) <= 35.0 else 0.0
+            d_exit = wm["exit_mph"] - sm_slow["exit_mph"]
+            d_apex = wm["apex_mph"] - sm_slow["apex_mph"]
+            d_wot = wm["full_throttle_pct"] - sm_slow["full_throttle_pct"]
+            if use_coupled:
+                tag = "LINKED EXIT"
+                prescription = (f"Watch {win_r['label']} through {coupled_next_seg['name']}. "
+                                f"Exit speed changed by {d_exit:+.1f} mph at the first split.")
+            elif abs(d_brk_early) >= 2.5 and not is_straight_like:
+                tag = "BRAKE POINT"
+                direction = "earlier" if d_brk_early > 0 else "later"
+                prescription = f"Compare release points. {win_r['label']} started braking {abs(d_brk_early):.1f} m {direction}."
+            elif abs(d_len) >= 0.9 and not is_straight_like:
+                tag = "LINE CHOICE"
+                direction = "shorter" if d_len < 0 else "longer"
+                prescription = (f"Check both side views. The faster line was {abs(d_len):.1f} m {direction} "
+                                f"with a {d_exit:+.1f} mph exit difference.")
+            elif is_straight_like or abs(d_wot) >= 5:
+                tag = "THROTTLE TRACE"
+                prescription = f"Compare pedal traces. Full throttle occupied {wm['full_throttle_pct']:.0f}% and {sm_slow['full_throttle_pct']:.0f}% of the two splits."
             else:
-                tag = "CARRY APEX SPEED"
-                prescription = f"Roll +{max(0.5, d_apex):.1f} mph more apex speed ({wm['apex_mph']:.1f} mph min, {wm['exit_mph']:.1f} mph exit, −{swing_disp:.2f}s)."
+                tag = "CARRY SPEED"
+                prescription = (f"Compare turn-in and pickup. The faster split changed apex speed by "
+                                f"{d_apex:+.1f} mph and exit by {d_exit:+.1f} mph.")
 
             proof_bits = [
-                f"{win_r['label']} beat {slow_r['label']} by {swing_disp:.2f}s"
+                f"{win_r['label']} and {slow_r['label']} differed by {consequence_s:.2f}s"
                 + (f" across {seg['name']} + {coupled_next_seg['name']}" if use_coupled and coupled_next_seg else "")
             ]
             proof_bits.append(
@@ -840,17 +774,17 @@ def build_heat_playbook(
                 proof_bits.append(f"inside room {_fmt_room(wm['apex_inside_room_m'])} vs {_fmt_room(sm_slow['apex_inside_room_m'])}")
             elif wm.get("apex_inside_room_m") is not None and wm["apex_inside_room_m"] >= 0.55:
                 proof_bits.append(f"inside room {_fmt_room(wm['apex_inside_room_m'])}")
-            why = "; ".join(proof_bits) + "."
+            why = " · ".join(proof_bits) + "."
 
         # Per-run breakdown on this segment (chronological previous-run delta + vs-best delta!)
         per_run: dict[str, dict[str, Any]] = {}
         best_split = best_seg_r["segments"][i]["split_s"]
-        best_pair_val = pair_map.get(coupled_winner_r["id"])
+        best_pair_val = pair_map.get(coupled_winner_r["id"]) if use_coupled else None
         prev_r_seen: dict[str, Any] | None = None
 
         for r in runs_data:
             rm_seg = r["segments"][i]
-            if not rm_seg["complete"] or rm_seg["split_s"] is None:
+            if not eligible_segment(rm_seg):
                 per_run[r["id"]] = {
                     "split_s": None,
                     "delta_vs_best_s": None,
@@ -861,7 +795,7 @@ def build_heat_playbook(
                     "entry_mph": None,
                     "apex_mph": None,
                     "exit_mph": None,
-                    "status_note": "Not covered on this pass",
+                    "status_note": "Insufficient coverage or a flagged line. Check this pass.",
                 }
                 continue
 
@@ -869,12 +803,10 @@ def build_heat_playbook(
             d_best = round(sp - best_split, 4)
             d_prev = round(sp - float(prev_r_seen["segments"][i]["split_s"]), 4) if prev_r_seen is not None else None
             c_delta = None
-            if best_pair_val is not None and coupled_next_seg is not None and r["segments"][i + 1]["complete"]:
+            if best_pair_val is not None and coupled_next_seg is not None and eligible_segment(r["segments"][i + 1]):
                 c_delta = round((sp + float(r["segments"][i + 1]["split_s"])) - best_pair_val, 4)
 
-            if rm_seg.get("off_course"):
-                note = "Off-course / shortcut detected (excluded from target)"
-            elif r["id"] == best_seg_r["id"]:
+            if r["id"] == best_seg_r["id"]:
                 note = "Purple best split!"
             elif d_prev is not None and d_prev <= -0.04:
                 note = f"Gained {abs(d_prev):.2f}s vs {prev_r_seen['label']} ({d_best:+.2f}s vs best)"
@@ -897,7 +829,7 @@ def build_heat_playbook(
                 "exit_mph": rm_seg["exit_mph"],
                 "status_note": note,
             }
-            if not r["excluded"]:
+            if eligible_source(r):
                 prev_r_seen = r
 
         entries.append(
@@ -919,6 +851,9 @@ def build_heat_playbook(
                 "prescription": prescription,
                 "why": why,
                 "target_recipe": {
+                    "source_run_id": win_r["id"],
+                    "source_run_label": win_r["label"],
+                    "comparison_run_id": slow_r["id"] if len(cands) >= 2 else None,
                     "best_run_id": best_seg_r["id"],
                     "best_run_label": best_seg_r["label"],
                     "best_split_s": round(best_split, 4),
@@ -1032,7 +967,7 @@ def build_heat_playbook(
             "biggest_opportunity_vs_best": biggest_opp,
             "top_consequential": top_conseq,
         }
-        if not r["is_partial"] and not r["excluded"]:
+        if r["eligible"]:
             prev_full = r
 
     return entries, per_run_deltas
