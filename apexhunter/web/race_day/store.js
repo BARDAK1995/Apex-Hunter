@@ -7,13 +7,13 @@
  * plans/<name, run>                the plan for the run after this one
  *
  * An analysis brings its own replays, and the event is written after them. So a device never mixes two analyses,
- * also when a paste stops in the middle.
+ * also when a paste stops in the middle. A replay never changes, so the page reads it once and does not listen to it.
  */
 import { sameRecording } from "../js/measure.js";
 
 export const FORMAT = 2; // RACE_DAY_FORMAT in apexhunter/server.py.
 const DRAFT = "raceday_draft "; // Each draft has its own entry on the device, so two tabs do not delete each other's words.
-const FRESH = { events: "waiting", plans: "waiting", replays: "waiting" }; // What a listener gave last, which is "waiting", "old", "current", "ended" or "none".
+const FRESH = { events: "waiting", plans: "waiting" }; // What the storage gave last, which is "waiting", "old", "current", "ended" or "none". The replays follow with the first event.
 
 export function remembered(key) {
   try { return localStorage.getItem(`raceday_${key}`); } catch { return null; }
@@ -43,37 +43,44 @@ export class Store {
     this.storage = Promise.resolve(window.claude?.use("db")).catch(() => null); // Null where the page has no storage.
     this.events = new Map();
     this.plans = new Map();
-    this.replays = new Map(); // The replays of the watched event.
-    this.watched = null; // The name of that event.
+    this.replays = new Map(); // What the page knows about each replay, as {state, motion}. The key holds the three texts of its ID.
+    this.asked = ""; // The name of the event whose replays were asked for last.
     this.plansKnown = false; // Whether the storage has confirmed the plans once.
     this.link = { ...FRESH };
-    this.linkEnd = ""; // Why a listener ended.
+    this.linkEnd = ""; // Why the storage stopped answering.
     this.late = false;
-    this.missing = 0; // The replays of the watched event that are not here yet.
+    this.missing = 0; // The replays of that event that are not here yet.
     this.stops = {}; // One function for each listener, which ends it.
     this.drafts = draftsOnDevice(); // Words that are not saved yet, as {event, recording_key, place, text, from}. `from` is the time of the saved plan that they started from.
     this.writes = new Map(); // The last write of each document. The next one waits for it, because two at once can arrive in the wrong order.
   }
 
   async start() {
-    setTimeout(() => { this.late = true; this.changed(); }, 10000);
+    this.#wait();
     if (await this.storage) return this.connect();
     this.link.events = "none";
     this.changed();
   }
 
+  /** Say after 10 s without an answer that the connection is slow. */
+  #wait() {
+    clearTimeout(this.timer);
+    this.late = false;
+    this.timer = setTimeout(() => { this.late = true; this.changed(); }, 10000);
+  }
+
   async connect() {
-    await this.#listen("events", (db) => db.collection("events"));
-    await this.#listen("plans", (db) => db.collection("plans"));
-    if (this.watched) await this.#watch(this.watched);
+    for (const [key, { state }] of this.replays) if (state === "ended") this.replays.delete(key); // The page asks for them again.
+    await this.#listen("events");
+    await this.#listen("plans");
     this.changed();
   }
 
-  async #listen(name, query) {
+  async #listen(name) {
     const db = await this.storage;
     this.stops[name]?.();
     this.link[name] = "waiting";
-    this.stops[name] = query(db).onSnapshot((found) => {
+    this.stops[name] = db.collection(name).onSnapshot((found) => {
       const saved = found.metadata.fromCache; // The storage has not confirmed it.
       if (saved && found.empty && this.link[name] === "waiting") return; // It does not know yet whether there is something.
       this.link[name] = saved ? "old" : "current";
@@ -87,20 +94,47 @@ export class Store {
     });
   }
 
-  #watch(name) {
-    this.watched = name;
-    this.replays = new Map();
-    this.missing = 0;
-    return this.#listen("replays", (db) => db.collection("replays").where("event", "==", name));
+  /** What the page knows about a replay. The first question for it goes to the storage. */
+  #replay(...texts) {
+    const key = texts.join("\n");
+    if (!this.replays.has(key)) {
+      const replay = { state: "waiting", motion: null };
+      this.replays.set(key, replay);
+      this.#wait();
+      this.#read(replay, texts);
+    }
+    return this.replays.get(key);
+  }
+
+  /** Read a replay once. A copy that the device kept from an earlier visit is as good as a new one. */
+  async #read(replay, texts) {
+    let stop;
+    try {
+      const [db, id] = await Promise.all([this.storage, idOf(...texts)]);
+      replay.motion = await new Promise((here, failed) => {
+        stop = db.collection("replays").doc(id).onSnapshot((found) => {
+          if (found.exists) return here(found.data());
+          if (found.metadata.fromCache || replay.state === "absent") return;
+          replay.state = "absent"; // It can still come, for example from a paste on another device.
+          this.changed();
+        }, failed);
+      });
+      replay.state = "current";
+    } catch (error) {
+      replay.state = "ended";
+      this.linkEnd = error.message;
+    }
+    stop?.();
+    this.changed();
   }
 
   /** What the driver must know about the connection. It is empty while the page is up to date. */
   get linkText() {
-    const states = this.watched ? Object.values(this.link) : [this.link.events, this.link.plans];
+    const states = Object.values(this.link);
     if (states.includes("none")) return "This page keeps its events in a Claude artifact. Sign in to Claude to see them.";
     if (states.includes("ended")) return `The page is no longer up to date. ${this.linkEnd}`;
     if (states.includes("waiting")) return this.late ? "The connection is slow. Not everything is here yet." : "";
-    if (this.missing) return `A new copy of ${this.watched} is not complete yet. ${this.missing} of its runs ${this.missing === 1 ? "is" : "are"} missing.`;
+    if (this.missing) return `A new copy of ${this.asked} is not complete yet. ${this.missing} of its runs ${this.missing === 1 ? "is" : "are"} missing.`;
     return !navigator.onLine || states.includes("old") ? "There is no connection now, so a newer run or plan may be missing." : "";
   }
 
@@ -118,17 +152,15 @@ export class Store {
     return [...this.events].filter(([, event]) => wanted(event)).sort(([, a], [, b]) => (when(a) < when(b) ? 1 : -1));
   }
 
-  /** The replays of an event as {run ID: replay}. */
+  /** The replays of an event as {run ID: replay}. Without an event nothing is missing. */
   motion(event) {
-    if (this.watched !== event.name) this.#watch(event.name);
-    const own = [...this.replays.values()].filter((r) => r.generated_iso === event.generated_iso);
-    const found = {};
-    for (const run of event.runs) {
-      const replay = event.replays.includes(run.id) && own.find((r) => r.run === run.recording_key);
-      if (replay) found[run.id] = replay;
-    }
-    this.missing = event.replays.length - Object.keys(found).length;
-    return found;
+    const runs = event ? event.runs.filter((run) => event.replays.includes(run.id)) : [];
+    const known = runs.map((run) => [run.id, this.#replay(event.name, event.generated_iso, run.recording_key)]);
+    const here = known.filter(([, { motion }]) => motion);
+    this.asked = event?.name ?? "";
+    this.missing = known.length - here.length;
+    this.link.replays = ["ended", "waiting"].find((state) => known.some(([, replay]) => replay.state === state)) ?? "current";
+    return Object.fromEntries(here.map(([id, { motion }]) => [id, motion]));
   }
 
   /** Do something with a document after everything that was asked of it before. */
@@ -158,9 +190,10 @@ export class Store {
     const { name, generated_iso } = event;
     for (const [i, runId] of event.replays.entries()) {
       say(`Saving run ${i + 1} of ${event.replays.length}.`);
-      const run = event.runs.find((r) => r.id === runId).recording_key;
-      const doc = await idOf(name, generated_iso, run);
-      if (!this.replays.has(doc)) await db.collection("replays").doc(doc).set({ event: name, generated_iso, run, ...replays[runId] });
+      const texts = [name, generated_iso, event.runs.find((r) => r.id === runId).recording_key];
+      const motion = { event: name, generated_iso, run: texts[2], ...replays[runId] };
+      await db.collection("replays").doc(await idOf(...texts)).set(motion);
+      this.replays.set(texts.join("\n"), { state: "current", motion }); // The page need not read back what it wrote.
     }
     const replaced = this.events.get(id);
     await db.collection("events").doc(id).set(event);
@@ -168,17 +201,19 @@ export class Store {
     say(`${name} is here with ${event.runs.length} ${event.runs.length === 1 ? "run" : "runs"}.`);
     // The replays of the replaced analysis can go, and also what a stopped paste left before it. Newer ones can belong to a paste on another device.
     // It waits for its turn, because the older analysis can come back with the next paste. What stays after a fault goes with the next copy.
-    if (replaced) this.#inTurn(id, () => this.#clear(db, name, (r) => r.generated_iso !== this.events.get(id)?.generated_iso && r.generated_iso <= replaced.generated_iso)).catch(() => {});
+    if (replaced) this.#inTurn(id, () => this.#clear(db, name, ["generated_iso", "!=", this.events.get(id)?.generated_iso ?? ""], ["generated_iso", "<=", replaced.generated_iso])).catch(() => {});
   }
 
-  /** Delete the replays of an event for which `unwanted` is true. */
-  async #clear(db, name, unwanted) {
-    const all = await db.collection("replays").where("event", "==", name).get();
-    for (const doc of all.docs) {
-      if (!unwanted(doc.data())) continue;
-      await db.collection("replays").doc(doc.id).delete();
-      this.replays.delete(doc.id);
-    }
+  /** Delete the replays of an event that fit every filter. One answer can hold only a part of them, so it asks until an answer brings nothing new. */
+  async #clear(db, name, ...filters) {
+    const replays = db.collection("replays");
+    const unwanted = filters.reduce((query, filter) => query.where(...filter), replays.where("event", "==", name));
+    const gone = new Set();
+    let left;
+    do {
+      left = (await unwanted.get()).docs.map((doc) => doc.id).filter((id) => !gone.has(id));
+      for (const id of left) { await replays.doc(id).delete(); gone.add(id); }
+    } while (left.length);
   }
 
   /** Remove an event with its replays and plans. A copy that is pasted meanwhile waits until everything is gone. */
@@ -199,7 +234,7 @@ export class Store {
     this.changed();
     try {
       for (const [plan, { event }] of [...this.plans]) if (event === name) await db.collection("plans").doc(plan).delete();
-      await this.#clear(db, name, () => true);
+      await this.#clear(db, name);
       say(`${name} is removed. The app still has it.`);
     } catch (error) {
       say(`${name} is removed, but some of its data are still stored. ${error.message}`);

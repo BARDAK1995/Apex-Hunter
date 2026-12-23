@@ -1075,6 +1075,7 @@ await check("Copies that come together, stop or have another format leave no bro
   await page(() => { window.refuseWrites = false; window.writeTime = 20; });
 
   const again = withOtherKeys(event);
+  await page(() => { window.shortAnswers = true; }); // An answer of the storage can hold only a part of the replays that must go.
   await paste(JSON.stringify(event));
   await paste(JSON.stringify(again));
   await until("The event", () => has("ready"));
@@ -1086,6 +1087,8 @@ await check("Copies that come together, stop or have another format leave no bro
   await deliver({ ...event, generated_iso: "2999-02-02", replays: {} }, Object.keys(event.replays));
   await until("The words about the missing runs", async () => (await said("#link span")) === `A new copy of ${CRAZYTAXIWAY} is not complete yet. ${event.runs.length} of its runs are missing.`);
   assert.ok(await has("ready"));
+  await deliver({ ...event, generated_iso: "2999-02-02" });
+  await until("The end of these words", async () => (await said("#link span")) === "");
 
   await click("#event");
   const row = () => page(() => [...document.querySelectorAll("#menu .row")].find((el) => el.textContent.includes("Old event"))?.querySelector("button:last-child").click());
@@ -1149,7 +1152,7 @@ await check("The race-day page follows the newest run and keeps the plan", async
   await change();
   const place = await said("#brief label");
   await deliver(withOtherKeys(after));
-  await until("The button for the new run", async () => await page(() => document.getElementById("newer").textContent) === `Show ${eleven.label}`);
+  await until("The button for the new run", async () => await exists("#newer:not([hidden])") && await said("#newer") === `Show ${eleven.label}`);
   assert.ok(await subject(ten));
   assert.ok(await page(() => { const el = document.getElementById("newer"); const { left, top, width, height } = el.getBoundingClientRect(); return document.elementFromPoint(left + width / 2, top + height / 2) === el; }), "Nobody can see the button.");
   assert.notDeepEqual(after.briefs[ten.id].fix.segment_ids, before.briefs[ten.id].fix.segment_ids, "This check needs a stretch to fix that moves.");
@@ -1205,7 +1208,7 @@ await check("The race-day page follows the newest run and keeps the plan", async
   await enter("#planText");
   await type("Half a plan");
   await deliver({ ...after, name: "Another event", date: "2999-01-01" });
-  await until("The button for the new event", async () => await page(() => document.getElementById("newer").textContent) === "Newest run");
+  await until("The button for the new event", async () => await exists("#newer:not([hidden])") && await said("#newer") === "Newest run");
   assert.equal(await planText(), "Half a plan");
   await click("#newer");
   await until("The new event", async () => await said("#event") === "Another event" && await has("ready"));
@@ -1296,6 +1299,19 @@ await check("The race-day page says when it may be out of date", async () => {
   await answer("replays", null);
   await page(() => dispatchEvent(new Event("storage")));
   await until("The runs", () => has("ready"));
+  assert.deepEqual(await page(() => window.heard), ["events", "plans"], "The page still listens to replays, which never change.");
+
+  // A replay that the device kept is as good as a new one. When the storage refuses one, the page asks again on demand.
+  await answer("replays", "old");
+  await reload();
+  await until("The kept runs", () => has("ready"));
+  await answer("replays", "refused");
+  await reload();
+  await until("The end of the connection", async () => (await said("#link span")).startsWith("The page is no longer up to date."));
+  await answer("replays", null);
+  await click("#link button");
+  await until("The runs", () => has("ready"));
+  assert.equal(await said("#link span"), "");
 
   await answer("events", "old");
   await reload();

@@ -46,7 +46,7 @@ const page = {
   shown: null, // What the driver chose, as the recording keys { event, subject, a, b }, or null while the page follows the newest run.
   view: "above", wholeView: "trackside", everyone: false, charts: false, brief: false,
   metric: remembered("units") === "metric", hour: remembered("look") === "day" ? 1 : 0,
-  armed: 1, wake: null, outside: 1, opening: null, hour_now: null,
+  armed: 1, wake: null, outside: 1, coming: null, opening: null, hour_now: null,
   known: "", // The newest run when the driver last chose what to see.
 };
 let event = null;
@@ -662,13 +662,13 @@ function news() {
 function sync() {
   const chosen = store.list.find(([id]) => id === page.shown?.event) ? page.shown : null;
   const [id, doc] = store.list.find(([known]) => known === (chosen?.event ?? store.list[0]?.[0])) ?? [];
+  const replays = store.motion(doc);
   if (!$("#menu").hidden) menu(true);
   if (!doc) {
     close(null, store.link.events === "current" ? "" : store.linkText || "Loading your events.");
     add(store.link.events === "current");
     return news();
   }
-  const replays = store.motion(doc);
   news();
   if (!doc.runs.length) return close(id, "This event has no run that counts yet.");
   if (store.missing) return page.id === id && event ? undefined : close(id, `Loading the runs. ${doc.replays.length - store.missing} of ${doc.replays.length} are here.`); // The older analysis stays on the screen.
@@ -691,7 +691,7 @@ function sync() {
 function close(id, text) {
   if (event) nextRun.clear();
   page.id = id;
-  page.opening = null;
+  page.coming = page.opening = null;
   page.brief = false;
   event = null;
   put($("#event span"), store.events.size ? "Events" : "");
@@ -736,17 +736,16 @@ async function show(id, next, run, { a, b }) {
   const first = !event;
   ready(false);
   race.playing = false;
-  const mine = page.opening = {};
+  const mine = page.coming = {};
   page.id = id;
   if (first) {
     wait("Drawing the course.");
     await stage.prepare();
-    if (page.opening === mine) wait("");
   } else if (!calm.matches) await new Promise((r) => setTimeout(r, 380));
-  if (page.opening !== mine) { // A tap ended the opening, or another event is opening now.
-    if (!page.opening) { event = null; sync(); }
-    return;
-  }
+  if (page.coming !== mine) return; // Another event took its place, or none is left.
+  page.coming = null;
+  page.opening = mine;
+  wait("");
   add(false);
   nextRun.clear();
   use(next, run, a, b);
