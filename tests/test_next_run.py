@@ -329,6 +329,14 @@ class Stretch(unittest.TestCase):
                 self.assertEqual(tuple(fix["entry"][key] for key in ("s_m", "last_mps", "target_mps")), entry)
                 self.assertEqual(fix["change"], change)
 
+    def test_a_loss_on_a_border_belongs_to_the_section_that_holds_more_of_it(self):
+        lap = course(0, 50, 100)
+        for before, after, section, entry_m in ((5.0, 6.0, "S1", 0.0), (6.0, 5.0, "S2", 50.0)):
+            with self.subTest(section):
+                fix = duel(drive("last", lap, (48, 50, before), (50, 52, after)), drive("target", lap), lap)["fix"]
+                self.assertEqual((fix["segment_ids"], fix["widest"]["s_m"]), (["S1", "S2"], 50.0))
+                self.assertEqual((fix["widest"]["segment_id"], fix["entry"]["s_m"]), (section, entry_m))
+
     def test_only_one_braking_at_the_lost_place_is_compared(self):
         # The slower run loses 0.5 s between 80 and 85 m and nothing elsewhere.
         lap = course(0, 100)
@@ -523,7 +531,6 @@ class RaceDay(unittest.TestCase):
         self.assertEqual([r["id"] for r in day["runs"]], ["run_01", "run_02"])  # In the order of the day, without the excluded run.
         self.assertEqual(set(day["briefs"]), {"run_01", "run_02"})
         for rid, found in day["briefs"].items():
-            found["fix"].pop("speeds")
             self.assertEqual(found, brief(self.bundle, self.docs.__getitem__, run_id=rid, plans=plans))
 
     def test_a_cone_flag_leaves_without_its_file_name(self):
@@ -534,16 +541,6 @@ class RaceDay(unittest.TestCase):
         self.assertEqual(day["briefs"]["run_02"]["last"]["open_cones"], [{"cone_id": "C1", "s_m": None}])
         self.assertEqual([r["open_cones"] for r in day["briefs"]["run_01"]["unsettled"]], [[{"cone_id": "C1", "s_m": None}]])
         self.assertNotIn("My folder", str(day))
-
-    def test_the_speeds_begin_before_the_stretch_and_show_no_gap_as_a_speed(self):
-        self.docs["run_01"]["dist_series"]["is_gap"][40] = True
-        newest = race_day(self.bundle, self.docs.__getitem__, [])["briefs"]["run_02"]
-        speeds = newest["fix"]["speeds"]
-        self.assertEqual((newest["fix"]["segment_ids"], speeds["s_m"][0], speeds["s_m"][-1]), (["S3"], 30.0, 75.0))
-        self.assertEqual((speeds["last_mps"][19:22], speeds["target_mps"][19:22]), ([10.0, 8.0, 8.0], [10.0, 10.0, 10.0]))
-        self.assertEqual([s for s, v in zip(speeds["s_m"], speeds["target_mps"]) if v is None], [40.0])
-        first = race_day(self.bundle, self.docs.__getitem__, [])["briefs"]["run_01"]["fix"]
-        self.assertEqual((first["segment_ids"], first["speeds"]["s_m"][0]), (["S1"], 0.0))  # There is no course before the start.
 
 
 class SavedPlans(unittest.TestCase):

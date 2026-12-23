@@ -3,6 +3,7 @@
  * A check acts like a driver and fails when the page or the server does not hold what it should.
  */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { cp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { join } from "node:path";
@@ -795,15 +796,20 @@ await check("The draft of a plan survives a recalculation", async () => {
 // ---------- The race-day page ----------
 const standIn = await readFile(new URL("./claude_stand_in.js", import.meta.url), "utf8");
 const said = (selector) => page((s) => (document.querySelector(s)?.innerText || "").replace(/\s+/g, " ").trim(), selector);
+const every = (selector) => page((s) => [...document.querySelectorAll(s)].map((el) => el.textContent.replace(/\s+/g, " ").trim()), selector);
+const has = (name) => page((n) => document.body.classList.contains(n), name);
+const calmly = (reduce) => send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: reduce ? "reduce" : "" }] });
 
 /** The race-day page with a stand-in for the storage of Claude. The answer opens it again as after a reload. */
-async function openRaceDay() {
+async function openRaceDay({ motion = false } = {}) {
+  await setScreen(1280, 800);
+  await calmly(!motion);
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `if (location.pathname === "/race_day.html") {${standIn}}` });
   const load = () => leave(() => send("Page.navigate", { url: `${app}/race_day.html` }));
   await load();
   await page(() => localStorage.clear());
   await load();
-  await until("The empty page", async () => await said("#note") === "There is no event yet.");
+  await until("The empty page", async () => await said("#addTitle") === "Add an event");
   return load;
 }
 
@@ -819,12 +825,33 @@ async function copyOfFirstRuns(event, count) {
   const saved = await readFile(path, "utf8");
   const bundle = JSON.parse(saved);
   const runs = [...bundle.runs].sort((a, b) => (a.start_wall_iso < b.start_wall_iso ? -1 : 1)).slice(0, count);
-  await writeFile(path, JSON.stringify({ ...bundle, runs }));
+  await writeFile(path, JSON.stringify({ ...bundle, runs, generated_iso: "2026-01-01T00:00:00+00:00" }));
   try {
     return await api(at(event, "race-day"));
   } finally {
     await writeFile(path, saved);
   }
+}
+
+/** Put a run into the race. Place 0 is the run that the page talks about, and place 1 is its rival. */
+async function race(label, place = 0) {
+  if (await has("brief")) await click("#brief .close");
+  await page((l, n) => {
+    document.querySelectorAll("#live .who")[n].click();
+    [...document.querySelectorAll(".run")].find((run) => run.ariaLabel.startsWith(`${l},`)).click();
+  }, label, place);
+}
+
+const readBrief = async () => { if (!await has("brief")) await click("#next"); };
+const subject = async (run) => (await said("#live .a .name")) === run.label;
+const planText = () => page(() => document.getElementById("planText")?.value);
+const answer = (name, value) => page((n, v) => (v ? localStorage.setItem(`reads_${n}`, v) : localStorage.removeItem(`reads_${n}`)), name, value);
+
+async function mouse(x, y, ...then) {
+  const event = (type, px, py) => send("Input.dispatchMouseEvent", { type, x: px, y: py, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+  await event("mousePressed", x, y);
+  for (const [px, py] of then) await event("mouseMoved", px, py);
+  await event("mouseReleased", ...(then.at(-1) ?? [x, y]));
 }
 
 await check("The race-day page shows what the Next run tab shows", async () => {
@@ -855,50 +882,228 @@ await check("The race-day page shows what the Next run tab shows", async () => {
 
   await openRaceDay();
   await paste(copy);
-  await until("The event", async () => (await said("#said")).startsWith(`${CRAZYTAXIWAY} is here with ${runs.length} runs.`));
-  assert.equal(await said("#title"), expected[Object.keys(expected).at(-1)][0][1], "The page does not open the newest run.");
+  await until("The event", async () => (await said("#said")) === `${CRAZYTAXIWAY} is here with ${runs.length} runs.`);
+  await until("The newest run", async () => await said("#live .a .name") === Object.keys(expected).at(-1));
   assert.deepEqual(expected["Run 11"][1], ["Last fix", "Left Sweeper (92°) to Finish Chute was 0.28 s faster than in Run 10.", "It was 0.02 s faster than in Run 3."]);
   assert.match(expected["Run 10"].at(-1)[2], /^Run 8 was 0\.147 s faster than Run 10, but the rear camera flags 2 cones in it\.$/);
   for (const [label, cards] of Object.entries(expected)) {
-    await page((l) => [...document.querySelectorAll("#runs button")].find((b) => b.firstElementChild.textContent === l).click(), label);
+    await race(label);
+    await readBrief();
     assert.deepEqual(await words([
-      [".none", "#title", ".none"], ["#outcome .tag", "#outcome strong", "#outcome .lines p"],
-      ["#fixText .tag", "#fixText h2, #fixText .measure", "#fixLines > .lines p"],
-      ...(cards.length > 4 ? ["keep", "beat"].map((id) => [`#${id} .tag`, `#${id} h3`, `#${id} > .lines p`]) : []),
-      [".none", ".none", ".check > p:first-child"],
+      [".none", "#brief h2", ".none"], ["#brief .outcome .tag", "#brief .outcome h3", "#brief .outcome .lines p"],
+      ...["fix", ...(cards.length > 4 ? ["keep", "beat"] : [])].map((kind) => [`#brief .${kind} .tag`, `#brief .${kind} h3`, `#brief .${kind} .lines p`]),
+      [".none", ".none", "#brief .check > p:first-child"],
     ]), cards, label);
-    if (label === "Run 4") assert.match(await said("#note"), /its path through Right Sweeper is much shorter/);
-    if (label === "Run 11") {
-      assert.equal(await said("#key"), "Slalom 3 Run 11 39.2 mph Run 10 46.7 mph");
-      const list = await page(() => [...document.querySelectorAll("#runs button")].map((b) => b.textContent.replace(/\s+/g, " ").trim()));
-      assert.deepEqual(list.slice(1, 4), ["Run 10 49.785 The run to beat.", "Run 9 50.436 +0.650 s", "Run 8 49.639 −0.147 s The cone check is open."]);
-      const ends = await page(() => ["you", "them"].map((c) => document.querySelector(`#chart .${c}`).getAttribute("d").match(/^M\S+ (\S+?)L/)[1]).map(Number));
-      assert.ok(ends[0] < ends[1], "Run 11 came in faster, so its line begins higher.");
-    }
-    const { fix, keep } = JSON.parse(copy).briefs[runs[Object.keys(expected).indexOf(label)]];
-    assert.deepEqual(await page(() => ["#map .nr-line-fix", "#map .nr-line-keep", "#chart .you"].map((s) => Boolean(document.querySelector(s)?.getClientRects().length))),
-      [Boolean(fix), Boolean(keep), Boolean(fix)], `The drawings of ${label}`);
   }
+  assert.match(await page(() => document.querySelectorAll(".run")[3].ariaLabel), /^Run 4, .* one segment has a much shorter path\.$/);
   return `${runs.length} runs`;
 });
 
-/** Another device stores an event, or this one stores it again. */
-const deliver = (event) => page((data) => {
-  const all = JSON.parse(localStorage.getItem("stand_in") || "{}");
-  const path = Object.keys(all).find((p) => p.startsWith("events/") && all[p].name === data.name) || `events/${Object.keys(all).length}`;
-  localStorage.setItem("stand_in", JSON.stringify({ ...all, [path]: data }));
-  dispatchEvent(new Event("storage"));
-}, event);
+await check("Every number of the race is a number of the analysis", async () => {
+  const event = await api(at(CRAZYTAXIWAY, "race-day"));
+  await openRaceDay();
+  await paste(JSON.stringify(event));
+  await until("The event", () => has("ready"));
+  const [a, b] = [event.replays.run_11, event.replays.run_10];
+  assert.equal(await said(".say h1"), "Run 11 lost 0.82 s from Slalom 3 to Slalom 4");
+  assert.match(await said(".say .more"), /^Run 10 was 0\.226 s faster\./);
+
+  const mph = (mps) => (mps / 0.44704).toFixed(1);
+  await page(() => document.querySelector("#gl").focus());
+  for (const [i, segment] of event.segments.entries()) {
+    await click("#after"); // From the whole course it opens the section where the cars are, which is the first one.
+    assert.equal(await said("#place span"), `${i + 1} of ${event.segments.length}`);
+    await until(segment.name, async () => segment.name.startsWith(await said(".say h1")));
+    const [one, two] = [a, b].map((run) => run.sections[segment.id]);
+    const facts = await page(() => [...document.querySelectorAll("#facts div")].map((div) => [...div.querySelectorAll("b")].map((el) => el.textContent)));
+    const feet = (m) => (m === null ? "none" : String(parseInt(((m - segment.start_m) * 3.280839895).toFixed(0), 10)).replace("-", "−"));
+    const longest = (list) => list.find((z) => z.id) ?? list.reduce((p, q) => (q.release_m - q.start_m > p.release_m - p.start_m ? q : p));
+    const pedal = [a, b].map(({ braking }) => {
+      const [own, begun] = [braking.filter((z) => z.section === segment.id), braking.filter((z) => z.start_m >= segment.start_m && z.start_m < segment.end_m)];
+      return own.length ? longest(own).start_m : begun.length ? longest(begun).start_m : null;
+    });
+    assert.deepEqual(facts, [[one, two].map((s) => s.split_s.toFixed(3)), ...["entry_mps", "slowest_mps", "exit_mps"].map((key) => [one, two].map((s) => (s[key] === null ? "gap" : mph(s[key])))),
+      pedal.map(feet), [one, two].map((s) => feet(s.throttle_on_m))], segment.name);
+    const diff = one.split_s - two.split_s;
+    assert.match(await said(".say .more"), Math.abs(diff) < 0.005 ? /^Both runs were equally fast here\./ : new RegExp(`^Run 11 ${diff > 0 ? "lost" : "gained"} ${Math.abs(diff).toFixed(2)} s here\\.`), segment.name);
+  }
+
+  // At the end of the course the gap is the difference of the two times.
+  await click("#leave");
+  const box = await page(() => { const { left, top, width } = document.getElementById("time").getBoundingClientRect(); return [left, top, width]; });
+  await mouse(box[0] + 40, box[1] + 30, [box[0] + box[2] / 2, box[1] + 30], [box[0] + box[2] + 6, box[1] + 30]);
+  await until("The end of the race", async () => await said(".say h1") === "Run 10 was 0.226 s faster");
+  assert.equal(await said("#live .gap"), "0.23 s Run 10 ahead");
+  await until("The spoken value", () => page(() => document.getElementById("time").getAttribute("aria-valuetext") === "Finish Chute, 0.23 s, Run 10 ahead"));
+
+  // The rival changes with one tap, and the first car stays.
+  await race("Run 8", 1);
+  await until("The other comparison", async () => /^Run 11 lost/.test(await said(".say h1")) || /^Run 8 was/.test(await said(".say h1")));
+  const names = async () => `${await said("#live .a .name")}, ${await said("#live .b .name")}`;
+  assert.equal(await names(), "Run 11, Run 8");
+  assert.match(await said(".say .more"), /The cone check of Run 8 is open\./);
+  await race("Run 8", 0);
+  await until("The change of sides", async () => await names() === "Run 8, Run 11");
+});
+
+/** Whether the page has stopped to draw. A page that nobody uses must not take the battery. */
+const still = () => page(async () => {
+  const { requestAnimationFrame: real } = window;
+  let asked = 0;
+  window.requestAnimationFrame = (f) => { asked++; return real(f); };
+  await new Promise((r) => setTimeout(r, 300));
+  window.requestAnimationFrame = real;
+  return asked <= 1;
+});
+
+/** Another device stores an event, or this one stores it again. `named` are the runs whose replays the event names. */
+const deliver = ({ replays, ...rest }, named = Object.keys(replays)) => {
+  const id = (...texts) => createHash("sha256").update(texts.join("\n")).digest("hex");
+  const { name, generated_iso, runs } = rest;
+  const docs = Object.entries(replays).map(([run, replay]) => {
+    const { recording_key } = runs.find((r) => r.id === run);
+    return [`replays/${id(name, generated_iso, recording_key)}`, { event: name, generated_iso, run: recording_key, ...replay }];
+  });
+  return page((list) => {
+    for (const [path, data] of list) localStorage.setItem(`stand_in ${path}`, JSON.stringify(data));
+    dispatchEvent(new Event("storage"));
+  }, [...docs, [`events/${id(name)}`, { ...rest, replays: named }]]);
+};
 
 /** The same event after its clock moved, as after a moved gate. */
 function withOtherKeys(event) {
   const next = (key) => key.replace(/@.*/, (pts) => `@${(Number(pts.slice(1)) + 0.1).toFixed(6)}`);
-  return JSON.parse(JSON.stringify(event), (name, value) => (name === "recording_key" ? next(value) : value));
+  return JSON.parse(JSON.stringify({ ...event, generated_iso: `${event.generated_iso} again` }), (name, value) => (name === "recording_key" ? next(value) : value));
 }
 
-const title = async (run) => (await said("#title")).startsWith(`${run.label} `);
-const planText = () => page(() => document.getElementById("planText")?.value);
-const answer = (name, value) => page((n, v) => (v ? localStorage.setItem(`reads_${n}`, v) : localStorage.removeItem(`reads_${n}`)), name, value);
+await check("The race starts by itself, and every part of the picture answers", async () => {
+  const event = await api(at(CRAZYTAXIWAY, "race-day"));
+  await openRaceDay({ motion: true });
+  await paste(JSON.stringify(event));
+  await until("The view from the course", () => page(() => document.querySelector("[data-view=trackside]").ariaPressed === "true"));
+  await until("The moving cars", async () => (await said("#live .gap b")) !== "0.00 s");
+  const play = async (on) => { if (await has("playing") !== on) await click("#play"); };
+  await play(false);
+  await click("[data-view=above]");
+  const spot = await until("The name of a corner", () => page(() => {
+    const label = [...document.querySelectorAll("button.label.on")].find((el) => el.textContent.startsWith("Slalom 4"));
+    const at = label?.querySelector(".words").getBoundingClientRect();
+    return at && [at.x + at.width / 2, at.y + at.height / 2];
+  }));
+  await mouse(...spot);
+  await until("The corner", async () => await said(".say h1") === "Slalom 4");
+  await press("Escape", 27);
+  await until("The whole course", async () => !await has("corner"));
+
+  await mouse(700, 420, [760, 420], [840, 430]);
+  await until("The way back to the view", () => page(() => document.getElementById("back").classList.contains("on")));
+  await click("#back");
+  await until("The first view", () => page(() => !document.getElementById("back").classList.contains("on")));
+
+  await click("#all");
+  await play(true);
+  const live = await until("The gaps of all runs", async () => { const values = await every(".run .value"); return values.filter((v) => v === "first").length === 1 && values; });
+  assert.equal(live.length, event.runs.length);
+  await play(false);
+  await until("The end of the movement", still);
+
+  // A second finger on the time line changes nothing, and the page rests when both are gone.
+  await click("[data-view=above]");
+  const line = await page(() => { const { left, top, width, height } = document.getElementById("time").getBoundingClientRect(); return [left + width / 2, top + 30, top + height - 30]; });
+  const touch = (type, ...points) => send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+  const [first, second] = [[line[0], line[1]], [line[0] + 80, line[2]]];
+  await touch("touchStart", first);
+  await touch("touchStart", first, second);
+  await touch("touchEnd", first);
+  await touch("touchEnd");
+  assert.equal(await has("corner"), false, "The second finger opened a section.");
+  await until("The end of the movement", still);
+});
+
+await check("The words of a stretch belong to the two runs that race", async () => {
+  const event = await api(at(CRAZYTAXIWAY, "race-day"));
+  await openRaceDay();
+  await paste(JSON.stringify(event));
+  await until("The event", () => has("ready"));
+  await click(".say .play");
+  await until("The stretch to fix", async () => await said("#place > span") === "To fix");
+  const [name, advice] = [await said(".say h1"), await said(".say .more p:last-child")];
+  await readBrief();
+  assert.ok((await said("#brief .fix")).includes(advice), advice);
+  await click("#brief .close");
+  await race("Run 8"); // The run to beat has no stretch to fix.
+  await until("The other runs", async () => (await said(".say .more")).startsWith("Run 8 "));
+  assert.deepEqual([await said(".say h1"), await said("#place > span")], [name, ""]);
+  assert.ok(!(await said(".say .more")).includes(advice), "The words are the ones for two other runs.");
+
+  // A section with a much shorter path does not count, and the page says so instead of a reason.
+  const cut = event.segments.findIndex(({ id }) => event.replays.run_04.sections[id]?.fault === "path");
+  await race("Run 11");
+  await race("Run 4", 1);
+  await click("#leave");
+  assert.ok(!(await said(".say h1")).endsWith(`in ${event.segments[cut].name}`), "The headline is about a section that does not count.");
+  await click("#after"); // It opens the section where the cars are.
+  for (let at; (at = parseInt(await said("#place > span")) - 1) !== cut;) await click(at < cut ? "#after" : "#before");
+  await until("The reason", async () => (await said(".say .more")).endsWith("This does not count, because Run 4 drove a much shorter path here."));
+
+  // Settled cones change the result, also when the analysis is the same.
+  await click("#leave");
+  await race("Run 10", 1);
+  await until("The result", async () => (await said(".say .more")).startsWith("Run 10 was 0.226 s faster."));
+  await deliver({ ...event, runs: event.runs.map((run) => (run.label === "Run 10" ? { ...run, cone_penalties: 1 } : run)) });
+  await until("The new result", async () => /^Run 11 was 1\.774 s faster\..*Run 10 hit 1 cone, which adds 2 s\./.test(await said(".say .more")));
+
+  // One of the two runs is not in the next copy. The run that comes instead does not race itself.
+  await race("Run 9", 1);
+  await deliver(await copyOfFirstRuns(CRAZYTAXIWAY, 9));
+  await until("The newest run that is left", () => subject(event.runs[8]));
+  assert.equal(await has("solo"), false, "The run races itself.");
+});
+
+await check("Copies that come together, stop or have another format leave no broken event", async () => {
+  const event = await api(at(CRAZYTAXIWAY, "race-day"));
+  const reload = await openRaceDay();
+  await page((name) => localStorage.setItem("stand_in events/old", JSON.stringify({ race_day: 1, name, date: "2999-01-01", generated_iso: "2999", runs: [] })), "Old event");
+  await reload();
+  await until("The words about the old event", async () => await said("#add .strange") === "Old event comes from another version of the app. Copy the event again.");
+
+  await page(() => { window.refuseWrites = true; });
+  await paste(JSON.stringify(event));
+  await until("The refusal", async () => (await said("#said")).startsWith("The event was not saved."));
+  await sleep(300);
+  assert.match(await said("#said"), /^The event was not saved\./, "Another message replaced the refusal.");
+  await page(() => { window.refuseWrites = false; window.writeTime = 20; });
+
+  const again = withOtherKeys(event);
+  await paste(JSON.stringify(event));
+  await paste(JSON.stringify(again));
+  await until("The event", () => has("ready"));
+  const stored = () => page(() => Object.entries(localStorage).filter(([key]) => key.startsWith("stand_in replays/")).map(([, value]) => JSON.parse(value).generated_iso));
+  await until("Only the replays of the last copy", async () => { const all = await stored(); return all.length === event.runs.length && all.every((iso) => iso === again.generated_iso); });
+  await until("The race", () => subject(event.runs.at(-1)));
+
+  // The storage can have a new analysis before its replays. The page keeps the race that it has, and says it.
+  await deliver({ ...event, generated_iso: "2999-02-02", replays: {} }, Object.keys(event.replays));
+  await until("The words about the missing runs", async () => (await said("#link span")) === `A new copy of ${CRAZYTAXIWAY} is not complete yet. ${event.runs.length} of its runs are missing.`);
+  assert.ok(await has("ready"));
+
+  await click("#event");
+  const row = () => page(() => [...document.querySelectorAll("#menu .row")].find((el) => el.textContent.includes("Old event"))?.querySelector("button:last-child").click());
+  await row(); // The question.
+  await row(); // The answer.
+  await until("The end of the old event", async () => (await said("#said")) === "Old event is removed. The app still has it.");
+
+  // A copy that is pasted while its event is being removed waits for the end of the removal. Then it is complete.
+  await page(() => { window.writeTime = 60; });
+  await click("#event");
+  for (let k = 0; k < 2; k++) await page((name) => [...document.querySelectorAll("#menu .row")].find((el) => el.textContent.includes(name)).querySelector("button:last-child").click(), CRAZYTAXIWAY);
+  await until("The start of the removal", () => page(() => !Object.keys(localStorage).some((key) => key.startsWith("stand_in events/"))));
+  await paste(JSON.stringify(again));
+  await until("The words about the copy", async () => (await said("#said")) === `${CRAZYTAXIWAY} is here with ${event.runs.length} runs.`);
+  await sleep(300);
+  assert.equal((await stored()).length, event.runs.length);
+  await until("The race of the new copy", () => subject(event.runs.at(-1)));
+});
 
 await check("The race-day page follows the newest run and keeps the plan", async () => {
   const before = await copyOfFirstRuns(CRAZYTAXIWAY, 10);
@@ -906,95 +1111,111 @@ await check("The race-day page follows the newest run and keeps the plan", async
   const [ten, eleven] = [before.runs.at(-1), after.runs.at(-1)];
   const reload = await openRaceDay();
   await paste(JSON.stringify(before));
+  await until("The run", () => subject(ten));
+  await readBrief();
   await until("The form", () => exists("#planText"));
-  assert.ok(await title(ten));
   await enter("#planText");
   await type("Look <b>up</b>.");
   await page(() => { window.refuseWrites = true; });
-  await click("#planForm button");
-  await until("The refusal", async () => (await said("#planSaid")).startsWith(`The plan after ${ten.label} was not saved.`));
+  await click("#brief .save");
+  await until("The refusal", async () => (await said("#brief .said")).startsWith(`The plan after ${ten.label} was not saved.`));
   assert.equal(await planText(), "Look <b>up</b>.");
   await page(() => { window.refuseWrites = false; window.writeTime = 600; });
-  await click("#planForm button");
+  await click("#brief .save");
   await enter("#planText");
   await type("Later. ");
-  await until("The first words", () => page(() => localStorage.getItem("stand_in").includes("Look <b>up</b>.")));
+  await until("The first words", () => page(() => JSON.stringify(localStorage).includes("Look <b>up</b>.")));
   await sleep(100);
   assert.match(await planText(), /Later\./, "Words that were typed during a save are gone.");
   await page(() => { window.writeTime = 0; document.getElementById("planText").value = "Look <b>up</b>."; document.getElementById("planText").dispatchEvent(new Event("input", { bubbles: true })); });
-  await click("#planForm button");
-  await until("The plan", async () => await said("#plan blockquote") === "Look <b>up</b>.");
+  await click("#brief .save");
+  await until("The plan", async () => await said("#brief blockquote") === "Look <b>up</b>.");
   await reload();
-  await until("The plan after a reload", async () => await said("#plan blockquote") === "Look <b>up</b>.");
+  await until("The run", () => subject(ten));
+  await readBrief();
+  await until("The plan after a reload", async () => await said("#brief blockquote") === "Look <b>up</b>.");
 
   await deliver(after);
-  await until("The new run", () => title(eleven));
-  const outcome = await said("#outcome");
+  await until("The new run", () => subject(eleven));
+  await readBrief();
+  const outcome = await said("#brief .outcome");
   assert.match(outcome, /^Last plan ?Left Sweeper \(92°\) to Finish Chute was 0\.28 s faster than in Run 10\. ?You planned “Look <b>up<\/b>\.”/);
 
   // A run comes in while the driver writes. The page stays until the driver saves or asks for the new run.
   await deliver(before);
-  await until("The earlier copy", () => title(ten));
-  await click("[data-act=change]");
-  const place = await said("#planForm h3");
+  await until("The earlier copy", () => subject(ten));
+  await readBrief();
+  const change = () => page(() => [...document.querySelectorAll("#brief .row button")].find((b) => b.textContent === "Change").click());
+  await change();
+  const place = await said("#brief label");
   await deliver(withOtherKeys(after));
-  await until("The button for the new run", async () => await said("#newer") === `Show ${eleven.label}`);
-  assert.ok(await title(ten));
+  await until("The button for the new run", async () => await page(() => document.getElementById("newer").textContent) === `Show ${eleven.label}`);
+  assert.ok(await subject(ten));
+  assert.ok(await page(() => { const el = document.getElementById("newer"); const { left, top, width, height } = el.getBoundingClientRect(); return document.elementFromPoint(left + width / 2, top + height / 2) === el; }), "Nobody can see the button.");
   assert.notDeepEqual(after.briefs[ten.id].fix.segment_ids, before.briefs[ten.id].fix.segment_ids, "This check needs a stretch to fix that moves.");
-  assert.equal(await said("#planForm h3"), place, "The words changed their stretch.");
+  assert.equal(await said("#brief label"), place, "The words changed their stretch.");
   await enter("#planText");
   await type("Look further");
-  await click("[data-act=newest]");
-  await until("The new run", () => title(eleven));
-  await page((l) => [...document.querySelectorAll("#runs button")].find((b) => b.firstElementChild.textContent === l).click(), ten.label);
-  assert.match(await planText(), /Look further/);
-  assert.equal(await said("#planForm h3"), place);
-  await click("#planForm button");
-  await until("The new plan", async () => /Look further/.test(await said("#plan blockquote")));
-  await click("[data-act=newest]");
-  assert.match(await said("#outcome"), /Look further/);
 
-  // A run comes in just before the save. The page shows the saved words, and the button stays on the screen.
-  await deliver(before);
-  await until("The earlier copy", () => title(ten));
-  await click("[data-act=change]");
-  await enter("#planText");
-  await type("Eyes up");
-  await deliver(after);
-  await until("The button for the new run", async () => await said("#newer") === `Show ${eleven.label}`);
-  assert.ok(await page(() => { document.getElementById("planText").scrollIntoView(); return document.getElementById("newer").getBoundingClientRect().top >= 0; }), "The button is out of sight.");
-  await click("#planForm button");
-  await until("The saved words", async () => await said("#plan blockquote") === "Eyes up");
-  assert.ok(await title(ten));
+  // Another device saves a plan for the same run in the meantime. The driver sees both.
+  const elsewhere = (text, saved_at) => page((words, time) => {
+    const [key, plan] = Object.entries(localStorage).find(([k]) => k.startsWith("stand_in plans/"));
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(plan), text: words, saved_at: time }));
+    dispatchEvent(new Event("storage"));
+  }, text, saved_at);
+  await elsewhere("From the phone.", "2998-01-01T00:00:00.000Z");
+  await until("The other plan", async () => (await said("#brief .newer")).startsWith("A plan was saved since then. “From the phone.”"));
+  assert.match(await planText(), /Look further/);
+  await page(() => { document.activeElement.setSelectionRange(0, 0); });
+  await type("Now. ");
+  assert.match(await planText(), /^Now\. .*Look further/, "The field lost its cursor.");
+  await click("#newer");
+  await until("The new run", () => subject(eleven));
+  await race(ten.label);
+  await readBrief();
+  assert.match(await planText(), /Look further/);
+  assert.equal(await said("#brief label"), place);
+  await click("#brief .save");
+  await until("The new plan", async () => /Look further/.test(await said("#brief blockquote")));
+  await race(eleven.label);
+  await readBrief();
+  assert.match(await said("#brief .outcome"), /Look further/);
 
   // An empty field clears the plan.
-  await click("[data-act=change]");
+  await race(ten.label);
+  await readBrief();
+  await change();
   await page(() => { document.getElementById("planText").value = ""; document.getElementById("planText").dispatchEvent(new Event("input", { bubbles: true })); });
-  await page(() => document.querySelector("#planForm button").click());
-  await until("The cleared plan", async () => (await planText()) === after.briefs[ten.id].plan?.text || /\S/.test(await planText() || ""));
-  assert.ok(!(await said("#runs")).includes("not saved"));
-  await click("[data-act=newest]");
-  await until("The new run", () => title(eleven));
-  assert.match(await said("#outcome"), /^Last fix/);
+  await click("#brief .save");
+  await until("The empty form", async () => /\S/.test(await planText() || ""));
+  assert.ok(!(await page(() => document.querySelectorAll(".run")[9].ariaLabel)).includes("not saved"));
+  await race(eleven.label);
+  await readBrief();
+  assert.match(await said("#brief .outcome"), /^Last fix/);
 
   // A phone can load the page again while the driver writes.
   await enter("#planText");
   await type("Half a pl");
   await reload();
+  await until("The run", () => subject(eleven));
+  await readBrief();
   await until("The words after a reload", async () => await planText() === "Half a pl");
 
-  // A new event comes in while the driver writes, and then while an older event is on the screen.
+  // A new event comes in while the driver writes. It does not take the words.
   await enter("#planText");
   await type("Half a plan");
   await deliver({ ...after, name: "Another event", date: "2999-01-01" });
-  await until("The button for the new event", async () => await said("#newer") === `Show Another event, ${eleven.label}`);
+  await until("The button for the new event", async () => await page(() => document.getElementById("newer").textContent) === "Newest run");
   assert.equal(await planText(), "Half a plan");
-  await click("[data-act=newest]");
-  await until("The new event", async () => await said("#event option:checked") === "Another event");
+  await click("#newer");
+  await until("The new event", async () => await said("#event") === "Another event" && await has("ready"));
+  await readBrief();
   assert.notEqual(await planText(), "Half a plan", "The words went to another event.");
-  await choose("#event", await page((name) => [...document.querySelectorAll("#event option")].find((o) => o.textContent === name).value, CRAZYTAXIWAY));
+  await click("#event");
+  await page((name) => [...document.querySelectorAll("#menu .open")].find((row) => row.textContent.includes(name)).click(), CRAZYTAXIWAY);
+  await until("The first event", async () => await said("#event") === CRAZYTAXIWAY && await has("ready"));
+  await readBrief();
   assert.equal(await planText(), "Half a plan");
-  assert.equal(await said("#newer"), `Show Another event, ${eleven.label}`);
 
   // A copy is taken anywhere on the page, and other words go into the field.
   const intoField = (words) => page((data) => {
@@ -1004,91 +1225,140 @@ await check("The race-day page follows the newest run and keeps the plan", async
   }, words);
   assert.equal(await intoField("Brake later"), true, "The field does not take words.");
   assert.equal(await intoField(JSON.stringify({ ...before, name: "Another event", date: "2999-01-01" })), false, "The copy went into the field.");
-  await until("The copy", async () => (await said("#said")).startsWith("Another event is here with 10 runs."));
+  await until("The copy", async () => (await said("#said")) === "Another event is here with 10 runs.");
+  await until("The end of the old replays", () => page(() => Object.values(localStorage).filter((v) => v.startsWith('{"event":"Another event"')).length === 10));
   return outcome;
 });
 
-await check("A plan without a stretch stays, and a run with an open cone check is named", async () => {
+await check("A plan without a stretch stays, and one run drives alone", async () => {
   const first = await copyOfFirstRuns(SALEM, 1);
   const second = await copyOfFirstRuns(SALEM, 2);
   await openRaceDay();
   await paste(JSON.stringify(first));
-  await until("The form", async () => await said("#planForm h3") === "Plan for the next run");
+  await until("The run", () => subject(first.runs[0]));
+  assert.ok(await has("solo"));
+  assert.match(await said(".say h1"), /^Run 1 took \d+\.\d{3} s$/);
+  await click("#after");
+  await until("The first section", async () => (await said("#place > span")).startsWith("1 of "));
+  await click("#leave");
+  await readBrief();
+  await until("The form", async () => await said("#brief label") === "Plan for the next run");
   await enter("#planText");
   await type("Look at the second cone.");
-  await click("#planForm button");
-  await until("The plan", async () => await said("#plan blockquote") === "Look at the second cone.");
-  await deliver(second);
-  await until("The second run", () => title(second.runs.at(-1)));
-  assert.equal(await said("#outcome"), "Last plan “Look at the second cone.”");
-  assert.match(await said("#fixLines"), /Run 1 is not settled, because the rear camera flags 1 cone in it\./);
-  await click("[data-act=run]:not([aria-current])");
-  await click("[data-act=clear]");
-  await until("The empty form", () => exists("#planText"));
+  await click("#brief .save");
+  await until("The plan", async () => await said("#brief blockquote") === "Look at the second cone.");
+  await deliver({ ...second, generated_iso: `${second.generated_iso} again` });
+  await until("The second run", () => subject(second.runs.at(-1)));
+  await readBrief();
+  assert.equal(await said("#brief .outcome"), "Last plan “Look at the second cone.”");
+  assert.match(await said("#brief .check"), /Run 1 is not settled, because the rear camera flags 1 cone in it\./);
+});
+
+await check("A recording with a missing part is in the day, but it does not race", async () => {
+  const event = await copyOfFirstRuns(SALEM, 5);
+  delete event.replays[event.runs[3].id];
+  await openRaceDay();
+  await paste(JSON.stringify(event));
+  await until("The newest run", () => subject(event.runs[4]));
+  await race(event.runs[3].label);
+  await until("Its brief", async () => (await said("#brief h2")).startsWith(event.runs[3].label));
+  assert.equal(await said("#live .a .name"), event.runs[4].label);
+  assert.match(await page(() => document.querySelectorAll(".run")[3].ariaLabel), /The recording is not complete, so it cannot race\./);
+
+  // News from the storage leave this brief open, and the next choice of a run that can race changes it.
+  const pair = await said("#live .name");
+  await deliver({ ...event, generated_iso: `${event.generated_iso} again` });
+  await sleep(300);
+  assert.ok((await said("#brief h2")).startsWith(event.runs[3].label), "The page left the brief.");
+  assert.equal(await said("#live .name"), pair);
+  await race(event.runs[4].label);
+  await readBrief();
+  assert.ok((await said("#brief h2")).startsWith(event.runs[4].label));
 });
 
 await check("The race-day page says when it may be out of date", async () => {
   const event = await api(at(CRAZYTAXIWAY, "race-day"));
   const reload = await openRaceDay();
   await paste(JSON.stringify(event));
-  await until("The event", () => title(event.runs.at(-1)));
-  assert.equal(await said("#link"), "");
+  await until("The event", () => subject(event.runs.at(-1)));
+  assert.equal(await said("#link span"), "");
 
   await answer("plans", "silent");
   await reload();
-  await until("The event without plans", () => title(event.runs.at(-1)));
+  await until("The event without plans", () => subject(event.runs.at(-1)));
+  await readBrief();
   assert.equal(await exists("#planText"), false, "A plan could replace one that is not here yet.");
   await answer("plans", null);
 
+  await answer("replays", "silent");
+  await reload();
+  await until("The missing runs", async () => await said("#wait") === `Loading the runs. 0 of ${event.runs.length} are here.`);
+  await answer("replays", null);
+  await page(() => dispatchEvent(new Event("storage")));
+  await until("The runs", () => has("ready"));
+
   await answer("events", "old");
   await reload();
-  await until("The warning", async () => (await said("#link")) === "There is no connection now, so a newer run or plan may be missing.");
+  await until("The warning", async () => (await said("#link span")) === "There is no connection now, so a newer run or plan may be missing.");
   await answer("events", null);
   await page(() => dispatchEvent(new Event("storage")));
-  await until("The end of the warning", async () => (await said("#link")) === "");
+  await until("The end of the warning", async () => (await said("#link span")) === "");
 
   const offline = (off) => send("Network.emulateNetworkConditions", { offline: off, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   await offline(true);
-  await until("The warning without a network", async () => (await said("#link")).startsWith("There is no connection now"));
+  await until("The warning without a network", async () => (await said("#link span")).startsWith("There is no connection now"));
   await offline(false);
-  await until("The end of the warning", async () => (await said("#link")) === "");
+  await until("The end of the warning", async () => (await said("#link span")) === "");
 
   await answer("events", "refused");
   await page(() => dispatchEvent(new Event("storage")));
-  await until("The end of the connection", async () => (await said("#link")).startsWith("The page is no longer up to date."));
-  await click("#units");
-  assert.match(await said("#link"), /^The page is no longer up to date\./);
+  await until("The end of the connection", async () => (await said("#link span")).startsWith("The page is no longer up to date."));
   await answer("events", null);
-  await click("[data-act=connect]");
-  await until("The new connection", async () => (await said("#link")) === "");
+  await click("#link button");
+  await until("The new connection", async () => (await said("#link span")) === "");
 });
 
-await check("The race-day page fits a phone and refuses what is no copy", async () => {
+await check("The race-day page fits every screen and refuses what is no copy", async () => {
   await openRaceDay();
   for (const wrong of ["", "50.012", "null", "{\"runs\":[]}"]) {
     await paste(wrong);
     await until("The refusal", async () => (await said("#said")).startsWith("This is not a copy from Apex Hunter."));
     await page(() => { document.getElementById("said").textContent = ""; });
   }
-  await paste(JSON.stringify({ race_day: 2, runs: [] }));
+  await paste(JSON.stringify({ race_day: 3, runs: [] }));
   await until("The refusal", async () => (await said("#said")).startsWith("This copy comes from another version"));
   for (const event of [CRAZYTAXIWAY, BACK_TO_SCHOOL, SALEM]) {
     await paste(JSON.stringify(await api(at(event, "race-day"))));
-    await until(event, async () => (await said("#said")).startsWith(`${event} is here`));
-    for (const [width, height] of [[360, 740], [720, 900], [1280, 800]]) {
+    await until(event, async () => (await said("#said")).startsWith(`${event} is here`) && await said("#event") === event && await has("ready"));
+    for (const [width, height] of [[360, 740], [390, 844], [844, 390], [1024, 768], [1280, 800], [1920, 1080]]) {
       await setScreen(width, height);
-      await sleep(100);
-      const wide = await page(() => [...document.querySelectorAll("body *")].filter((el) => !el.closest("svg") && el.getBoundingClientRect().right > document.documentElement.clientWidth + 1).map((el) => el.id || el.className));
-      assert.deepEqual(wide, [], `${event} at ${width} pixels`);
+      for (const part of ["#after", "#charts", "#next", "#brief .close", "#leave"]) {
+        await click(part);
+        await sleep(60);
+        const wrong = await page(() => [...document.querySelectorAll("body *")].filter((el) => {
+          if (el.closest("svg, #labels, #menu, #said") || !el.getClientRects().length || getComputedStyle(el).visibility === "hidden") return false;
+          const { left, right, bottom } = el.getBoundingClientRect();
+          if (left < -0.5 || right > innerWidth + 0.5 || (bottom > innerHeight + 1 && !el.closest("#brief"))) return true;
+          return el.matches("#top button, #live *, #facts *, #bar button, .say *") && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== "inline";
+        }).map((el) => el.id || el.className || `${el.tagName} ${el.textContent}`));
+        assert.deepEqual(wrong, [], `${event} at ${width} x ${height} pixels after ${part}`);
+      }
     }
   }
-  await click("#units");
-  assert.match(await said("#key"), /km\/h.*km\/h/);
-  assert.match(await said("#fixLines"), /km\/h/);
-  await click("[data-act=ask]");
-  await click("[data-act=remove]");
-  await until("The end of the event", async () => (await page(() => [...document.querySelectorAll("#event option")].map((o) => o.textContent))).join() === `${CRAZYTAXIWAY},${BACK_TO_SCHOOL}`);
+  await click("#event");
+  await page(() => [...document.querySelectorAll("#menu .wide")].at(-1).click());
+  await until("The metric units", async () => /km\/h/.test(await said("#live .a")));
+  await readBrief();
+  assert.match(await said("#brief .fix"), /km\/h/);
+  const remove = () => page((name) => [...document.querySelectorAll("#menu .row")].find((row) => row.textContent.includes(name)).querySelector("button:last-child").click(), SALEM);
+  if (await page(() => document.getElementById("menu").hidden)) await click("#event");
+  await remove(); // The question.
+  await remove(); // The answer.
+  await until("The end of the event", async () => (await said("#said")) === `${SALEM} is removed. The app still has it.`);
+  await until("The end of its data", () => page((name) => !Object.values(localStorage).some((v) => v.includes(name)), SALEM));
+  await until("The newest event that is left", async () => await said("#event") === CRAZYTAXIWAY);
   await page(() => localStorage.clear());
+  await calmly(false);
 });
 
 await check("Words for a plan keep their stretch after Fix has moved", async () => {

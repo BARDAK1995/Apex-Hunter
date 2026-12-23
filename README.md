@@ -32,7 +32,7 @@ Everything runs on your own computer. Your recordings, results and plans stay th
 - The session trends track the measured load, the steering response and an estimate of power from heat to heat. A new heat starts after a break of 40 min.
 - It exports an MP4 video with a telemetry overlay. The layouts are three cameras, four cameras, front camera only, and two runs side by side. The largest size is 2896 x 1628 pixels at 36 frames per second, or 2896 x 1946 pixels for the four-camera layout.
 - It exports an offline HTML report of an event.
-- It copies an event for the [race-day page](WORKFLOW.md#the-race-day-page), which shows the **Next run** tab in large type on a phone and keeps your plan.
+- It copies an event for the [race-day page](WORKFLOW.md#the-race-day-page). There your runs race each other in three dimensions, on a phone or on a computer, and every corner shows where time was won or lost.
 
 ![The Apex Hunter main view at CrazyTaxiway, comparing Run 11 with the best run, Run 8, with the course map, the front camera video with overlay, the telemetry traces and a G-G diagram](docs/images/cockpit_overview.jpg)
 

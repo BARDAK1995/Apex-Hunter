@@ -26,7 +26,6 @@ SPEED_STEP_MPS = 0.7  # 1.5 mph.
 RATE_SPAN = 4  # Metres. One metre alone can hold a small step in the clock.
 BRAKE_STEP_M = 5.0
 PEDAL_DOWN = 0.5  # As in the reconstruction. The pedal channel is 0 or 1.
-CHART_LEAD_M = 20.0  # A speed chart starts this far before its stretch, so that the entry is in it.
 
 
 class Trace:
@@ -39,6 +38,10 @@ class Trace:
         self.gap = series["is_gap"]
         self.t, self.v, self.brake = (
             [math.nan if x is None else float(x) for x in series[key]] for key in ("t", "speed_mps", "brake"))
+        down = [x >= PEDAL_DOWN for x in self.brake] + [False]
+        changes = [i for i in range(len(down)) if down[i] != down[i - 1]]
+        # The first and the last station of every time the brake pedal was down.
+        self.presses = [(self.s[i], self.s[j - 1]) for i, j in zip(changes[::2], changes[1::2])]
         self.sections = {row["id"]: row for row in doc["segments"]}
         self.clips = doc["cameras"]["clips"]
 
@@ -53,12 +56,10 @@ class Trace:
         return (all(row is not None and eligible_segment(row) for row in rows)
                 and all(math.isfinite(self.t[i]) and not self.gap[i] for i in ends))
 
-    def pressed(self, zone: dict) -> float:
-        """Where the pedal went down for a braking. The zone begins where the car slows, which can be at the lift."""
-        i = next(i for i in range(self.index(zone["brake_start_m"]), len(self.s)) if self.brake[i] >= PEDAL_DOWN)
-        while i and self.brake[i - 1] >= PEDAL_DOWN:
-            i -= 1
-        return self.s[i]
+    def braking(self, zone: dict) -> tuple[float, float]:
+        """Where the pedal went down for a braking and where it came up. The car can slow before that and after it, and the reconstruction can stop measuring too early."""
+        own = [p for p in self.presses if p[0] <= zone["brake_release_m"] and zone["brake_start_m"] <= p[1]]
+        return own[0][0], own[-1][1]
 
     def elapsed(self, start_m: float, end_m: float) -> float:
         return self.t[self.index(end_m)] - self.t[self.index(start_m)]
@@ -139,8 +140,7 @@ def _braking(last: Trace, other: Trace, place_m: float) -> dict | None:
     for own in last.doc["braking_zones"]:
         theirs = zones.get(own["id"])
         if theirs and own["mech_brake_used"] and theirs["mech_brake_used"]:
-            starts = last.pressed(own), other.pressed(theirs)
-            ends = own["brake_release_m"], theirs["brake_release_m"]
+            starts, ends = zip(last.braking(own), other.braking(theirs))
             if max(starts) <= min(ends) and min(starts) <= place_m <= max(ends):
                 found = {"last": starts[0], "target": starts[1], "segment_id": own["linked_segment_id"]}
     return found
@@ -154,10 +154,15 @@ def _describe(sections: list[dict], lost: float, kept: float, unchecked: list[st
     half = RATE_SPAN // 2
     seen = [i for i in range(first + half, final - half + 1)
             if not any(t.gap[k] for t in (slow, fast) for k in (i - half, i, i + half))]
+
+    def parted(i: int, j: int) -> float:
+        return slow.t[j] - slow.t[i] - fast.t[j] + fast.t[i]
+
     # Where the clocks parted fastest. That counts a longer line as well as a lower speed.
-    worst = max(seen, key=lambda i: slow.t[i + half] - slow.t[i - half] - fast.t[i + half] + fast.t[i - half])
+    worst = max(seen, key=lambda i: parted(i - half, i + half))
     # The car enters the section where the time went, not the stretch, with the speed that matters there.
-    place = _section_at(sections, last.s[worst])
+    # The place can lie on the border of two sections. Then it belongs to the one that holds more of the loss.
+    place = max(sections, key=lambda r: parted(*(min(max(last.index(r[end]), worst - half), worst + half) for end in ("start_m", "end_m"))))
     braking = _braking(last, other, last.s[worst])
     paths = {name: sum(t.sections[r["id"]]["path_length_m"] for r in sections)
              for name, t in (("last", last), ("target", other))}
@@ -169,7 +174,7 @@ def _describe(sections: list[dict], lost: float, kept: float, unchecked: list[st
         "start_m": start, "end_m": end, "segment_ids": [r["id"] for r in sections],
         "from": last.moment(start), "to": last.moment(end),
         "time_s": round(abs(lost), 4), "kept_s": round(abs(kept), 4),
-        "unchecked_sections": unchecked, "entry": speeds(last.index(place["start_m"])), "widest": speeds(worst),
+        "unchecked_sections": unchecked, "entry": speeds(last.index(place["start_m"])), "widest": {**speeds(worst), "segment_id": place["id"]},
         "braking": braking, "path_m": {k: round(v, 2) for k, v in paths.items()},
     }
     if lost > 0:
@@ -319,17 +324,6 @@ def brief(bundle: dict, load_run, *, run_id: str | None = None, plans: list[dict
     return result
 
 
-def _speeds(stretch: dict, last: Trace, other: Trace) -> dict:
-    """Both speeds over a stretch and its approach, for a chart. A station without evidence is None."""
-    rows = range(last.index(stretch["start_m"] - CHART_LEAD_M), last.index(stretch["end_m"]) + 1)
-
-    def speed(trace: Trace, i: int) -> float | None:
-        return None if trace.gap[i] or not math.isfinite(trace.v[i]) else trace.v[i]
-
-    return {"s_m": [last.s[i] for i in rows],
-            "last_mps": [speed(last, i) for i in rows], "target_mps": [speed(other, i) for i in rows]}
-
-
 def race_day(bundle: dict, load_run, plans: list[dict]) -> dict:
     """What the race-day page shows of one event. It has the brief of every pass and the names and times that the words need."""
     load_run = lru_cache(maxsize=None)(load_run)
@@ -339,13 +333,11 @@ def race_day(bundle: dict, load_run, plans: list[dict]) -> dict:
         found = briefs[row["id"]] = brief(bundle, load_run, run_id=row["id"], plans=plans)
         for flagged in (found["last"], *found["unsettled"]):  # The page has no clips, so it needs no file names.
             flagged["open_cones"] = [{key: cue[key] for key in ("cone_id", "s_m")} for cue in flagged["open_cones"]]
-        if found["fix"]:
-            found["fix"]["speeds"] = _speeds(found["fix"], *(Trace(load_run(found[r]["run_id"])) for r in ("last", "target")))
     return {
         "best_clean_run_id": bundle["best_clean_run_id"],
         "course": {"s_m": bundle["course"]["s_m"],
                    "centerline_xy": [[round(v, 2) for v in point] for point in bundle["course"]["centerline_xy"]]},
-        "segments": [{key: s[key] for key in ("id", "name", "start_m", "end_m")} for s in bundle["segments"]],
+        "segments": [{**{key: s[key] for key in ("id", "name", "start_m", "end_m")}, "apex_m": s.get("apex_m")} for s in bundle["segments"]],
         "runs": [{**{key: r[key] for key in ("id", "label", "recording_key", "telemetry_time_s", "official_time_s",
                                             "cone_penalties", "dnf", "is_partial", "suspected_off_course", "open_cones")},
                   "video_clips": [{key: c[key] for key in ("stamp", "clip_pts_start", "clip_pts_end")} for c in r["video_clips"]]}

@@ -452,15 +452,15 @@ class NextRun(Dashboard):
     def test_the_copy_for_the_race_day_page_holds_the_same_brief(self):
         self.ok("PUT", self.at("next-run"), self.plan())
         copy = self.ok("GET", self.at("race-day"))
-        self.assertEqual((copy["race_day"], copy["name"], copy["generated_iso"]), (1, self.event, self.bundle["generated_iso"]))
-        newest = copy["briefs"]["run_02"]
-        newest["fix"].pop("speeds")
-        self.assertEqual({"generated_iso": copy["generated_iso"], **newest}, self.ok("GET", self.at("next-run")))
+        self.assertEqual((copy["race_day"], copy["name"], copy["generated_iso"]), (2, self.event, self.bundle["generated_iso"]))
+        self.assertEqual({"generated_iso": copy["generated_iso"], **copy["briefs"]["run_02"]}, self.ok("GET", self.at("next-run")))
 
-    def test_every_demo_event_fits_into_one_document_of_the_page(self):
+    def test_every_demo_event_fits_into_the_documents_of_the_page(self):
         for name in (CRAZY_TAXIWAY, "BacktoSchool", "Salem TestnTune"):
             with self.subTest(name):
-                self.assertLess(len(json.dumps(race_day_copy(ROOT / name), separators=(",", ":"))), 200_000)  # Claude takes 256 KiB.
+                event = race_day_copy(ROOT / name)
+                for document in (*event.pop("replays").values(), event):  # The page stores each run on its own.
+                    self.assertLess(len(json.dumps(document, separators=(",", ":"))), 200_000)  # Claude takes 256 KiB.
 
     def test_a_plan_is_saved_while_the_event_is_processing(self):
         with get_event_lock(self.folder):

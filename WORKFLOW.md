@@ -37,11 +37,11 @@ Then use the **Next run** tab.
 
 ## The race-day page
 
-The race-day page shows the **Next run** tab in large type on a phone, away from the computer. It is a web page that runs as an artifact in Claude, so you need a Claude account. The computer still processes the clips, and the page shows the results in the same words.
+The race-day page is an interactive replay of your runs. Two runs race each other in three dimensions, and the page says in which corners time was won or lost. It is a web page that runs as an artifact in Claude, so you need a Claude account. The computer still processes the clips, and the page shows the results.
 
-![The race-day page on a phone after Run 11 at CrazyTaxiway, with the stretch to fix on the course map and both speeds along it](docs/images/race_day.jpg)
+![The race-day page with Run 11 and Run 10 in Slalom 4 at CrazyTaxiway, with both lines, the brake points and the speeds of both runs](docs/images/race_day.jpg)
 
-Set it up once. Ask Claude Code to publish `apexhunter/web/race_day.html` as the `index.html` of an artifact, together with `js/brief.js` and `js/measure.js`, and to declare the `db` capability for it. A new artifact is private to your account.
+Set it up once. Ask Claude Code to publish `apexhunter/web/race_day.html` as the `index.html` of an artifact, together with the folder `race_day` and the files `js/brief.js` and `js/measure.js`, and to declare the `db` capability for it. A new artifact is private to your account.
 
 After each run:
 
@@ -49,19 +49,30 @@ After each run:
 2. Open the page on the same computer and paste.
 3. The phone shows the new run by itself while the page is open there. While you write a plan or look at another run, the page stays there and offers a button for the new run.
 
-Slide over the speed chart to read both speeds at any place of the stretch.
+On the page:
+
+- **Choose the runs.** The row of lines at the bottom has one line for each run, and a longer line means a slower run. Tap a run to race it against the first one. Tap the name of the first run to choose another first run.
+- **Go to a corner.** Tap its field in the coloured strip or its name on the course. Both cars then enter the corner at the same moment and repeat it. The walls beside the lines show the speeds, so the run with the higher wall was faster at that place. The arrows at the sides and a swipe step to the next corner.
+- **Move in time.** Drag along the curve. It shows the gap between the two runs along the course, and the sheet of light over the course shows the same gap. A grey field in the strip is a segment that does not count, and its page says why.
+- **Change the view.** **Above** shows the whole course or the whole corner. **Trackside** follows both cars from the side. **Chase** drives behind the first car. Drag in the scene to turn the view, and pinch or scroll to go closer.
+- **Look deeper.** **Charts** shows speed, accelerator, steering and grip of both runs. **All runs** lets every run of the day start together. A phone that is held sideways has no room for the charts.
+- **Plan.** **Next run** opens the brief of the **Next run** tab in the same words, with a field for your plan.
+- **Change the event, the light and the units.** The name of the event opens a menu with your other events, the light of day or evening, and mph or km/h.
+
+The course, the cones, the lines and the cars come from your recordings. The runway, the buildings and the trees around them are decoration.
+
+A run whose recording misses a part of the course has no common clock with the others. The page lists it, but it cannot race.
 
 A plan that you write on the page stays on the page, because the page cannot reach your computer. A plan from the app comes along with the copy, and the page shows the later one of the two. Settle cones and enter official times in the app and copy again, because they change the ranking.
 
-The page says so when the phone is offline. A weak connection can go unnoticed, so compare the number of runs under the time with the runs that you drove.
-
-One event holds about 30 runs, because Claude stores at most 256 KiB for it.
+The page says so when the phone is offline. A weak connection can go unnoticed, so compare the number of runs on the page with the runs that you drove.
 
 The copy goes to your Claude account when you paste it. It holds:
 
 - the name and the date of the event, and the times when its clips were recorded,
 - the times, official times, cones, cone flags and DNF marks of the runs,
-- the course line in metres, the segments and the speeds around the stretch to fix,
+- the course line, the cones and the path of the car in metres, the segments and the braking zones,
+- the speed, acceleration, accelerator, brake and steering of each run,
 - your plans from the app.
 
 It holds no video, no file or folder names of clips, and no latitude or longitude.

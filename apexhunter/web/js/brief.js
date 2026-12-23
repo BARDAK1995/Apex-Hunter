@@ -86,17 +86,18 @@ export function wording({ runs, segments, best_clean_run_id: bestId }, metric) {
 
   /** What to change in the stretch, in the words of the four findings that the brief can hold. */
   function action(fix) {
-    if (fix.change === "arrive_slower") return `Arrive slower at ${segmentAt(fix.entry.s_m)}.`;
+    if (fix.change === "arrive_slower") return `Arrive slower at ${listOf([fix.widest.segment_id])}.`;
     if (fix.change === "shorter_line") return `Drive a shorter line through ${stretchName(fix)}.`;
     if (fix.change === "brake_later") return `Brake later for ${listOf([fix.braking.segment_id])}.`;
-    return `Carry more speed through ${segmentAt(fix.widest.s_m)}.`;
+    return `Carry more speed through ${listOf([fix.widest.segment_id])}.`;
   }
 
   function evidence(stretch, goal, lost) {
     const { change, entry, widest, braking, path_m: path, time_s, kept_s } = stretch;
     const unchecked = listOf(stretch.unchecked_sections);
+    const place = listOf([widest.segment_id]);
     const beside = [
-      time_s - kept_s > 0.05 && `The segments beside it ${lost ? "gave" : "took"} back all but ${seconds(kept_s)}.`,
+      seconds(time_s) !== seconds(kept_s) && `The segments beside it ${lost ? "gave" : "took"} back all but ${seconds(kept_s)}.`,
       unchecked && `${unchecked} beside it could not be checked.`,
     ].filter(Boolean);
     return [
@@ -104,8 +105,8 @@ export function wording({ runs, segments, best_clean_run_id: bestId }, metric) {
         ? `You drove ${distance(path.last, 1)}, ${goal} drove ${distance(path.target, 1)}.`
         : change === "brake_later"
         ? `You began to brake ${distance(braking.target - braking.last)} earlier than ${goal}.`
-        : `You entered ${segmentAt(entry.s_m)} at ${speed(entry.last_mps)}, ${goal} at ${speed(entry.target_mps)}.`,
-      `You ${lost ? "lost" : "gained"} time fastest in ${segmentAt(widest.s_m)}, at ${speed(widest.last_mps)} against ${speed(widest.target_mps)}.`,
+        : `You entered ${place} at ${speed(entry.last_mps)}, ${goal} at ${speed(entry.target_mps)}.`,
+      `You ${lost ? "lost" : "gained"} time fastest in ${place}, at ${speed(widest.last_mps)} against ${speed(widest.target_mps)}.`,
       beside.length && [`You ${lost ? "lost" : "gained"} ${seconds(time_s)} here.`, ...beside].join(" "),
     ];
   }

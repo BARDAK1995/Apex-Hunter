@@ -35,7 +35,7 @@ from raceapp.pipeline import get_event_lock, run_pipeline
 from raceapp.telemetry import is_encrypted_ttv_header
 from raceapp.vision import extract_cone_thumb
 
-from . import next_run
+from . import next_run, replay
 from .jobs import Job, JobManager, feed
 from .library import movies, page
 from .video_export import (
@@ -60,7 +60,7 @@ IGNORED_DIRS = {
 
 OVERRIDES = "configs/run_overrides.json"
 PLANS = "configs/next_run_plans.json"
-RACE_DAY_FORMAT = 1  # web/race_day.html reads this format.
+RACE_DAY_FORMAT = 2  # web/race_day.html reads this format.
 CONFIG_LOCK = threading.RLock()  # For the files that hold the driver's entries. Processing can hold an event's lock for minutes.
 UPLOAD_LOCK = threading.Lock()
 # How the reconstruction reads these entries. A file written by hand can hold a number as text.
@@ -181,8 +181,10 @@ def next_run_brief(event_dir: Path, run_id: str | None = None) -> dict | None:
 def race_day_copy(event_dir: Path) -> dict:
     """One event for the race-day page, which runs outside this computer. It holds no picture and no coordinates of the place."""
     bundle, load, plans = _with_plans(event_dir)
-    return {"race_day": RACE_DAY_FORMAT, "name": event_dir.name, "date": bundle["date"],
-            "generated_iso": bundle["generated_iso"], **next_run.race_day(bundle, load, plans)}
+    event = next_run.race_day(bundle, load, plans)
+    replays = {r["id"]: replay.replay(load(r["id"])) for r in event["runs"]}
+    return {"race_day": RACE_DAY_FORMAT, "name": event_dir.name, "date": bundle["date"], "generated_iso": bundle["generated_iso"],
+            **event, **replay.scene(bundle), "replays": {run_id: motion for run_id, motion in replays.items() if motion}}
 
 
 def _recording_names(event_dir: Path) -> set[str]:

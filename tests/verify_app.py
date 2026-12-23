@@ -277,7 +277,7 @@ def drive_browser(suite: Suite, api: Api, folder: Path) -> None:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     browser = subprocess.Popen(
-        [find_browser(), "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
+        [find_browser(), "--headless=new", "--enable-unsafe-swiftshader", "--no-sandbox", "--no-first-run",
          "--autoplay-policy=no-user-gesture-required", f"--remote-debugging-port={port}",
          f"--user-data-dir={folder / 'profile'}", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
