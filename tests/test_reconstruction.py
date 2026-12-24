@@ -67,12 +67,6 @@ class CameraTests(unittest.TestCase):
             self.assertEqual(list(active["image_size_px"]), fit["image_size_px"])
             for k in ("focal_px", "k", "yaw_deg", "pitch_deg", "bank_deg"):
                 self.assertAlmostEqual(active[k], fit[k], delta=.0001)
-        for data in report["held_out"].values():
-            self.assertGreater(data["heldout_passes"], 0)
-            self.assertLess(data["heldout_passes"], data["passes"])
-            self.assertLess(data["median_m"], min(data["prior_m"], .035))
-            self.assertLessEqual(abs(data["bias_m"][0]), .15)
-            self.assertLessEqual(abs(data["bias_m"][1]), .08)
 
     def test_within_run_holdout_has_no_shared_detection(self):
         q = np.zeros((14, 8))

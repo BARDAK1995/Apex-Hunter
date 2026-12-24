@@ -11,7 +11,7 @@
  */
 import { sameRecording } from "../js/measure.js";
 
-export const FORMAT = 2; // RACE_DAY_FORMAT in apexhunter/server.py.
+const FORMAT = 2; // RACE_DAY_FORMAT in apexhunter/server.py.
 const DRAFT = "raceday_draft "; // Each draft has its own entry on the device, so two tabs do not delete each other's words.
 const FRESH = { events: "waiting", plans: "waiting" }; // What the storage gave last, which is "waiting", "old", "current", "ended" or "none". The replays follow with the first event.
 
@@ -51,7 +51,7 @@ export class Store {
     this.late = false;
     this.missing = 0; // The replays of that event that are not here yet.
     this.stops = {}; // One function for each listener, which ends it.
-    this.drafts = draftsOnDevice(); // Words that are not saved yet, as {event, recording_key, place, text, from}. `from` is the time of the saved plan that they started from.
+    this.drafts = draftsOnDevice(); // Words that are not saved yet, as {event, recording_key, place, text, from, start}. `from` is the time of the saved plan that they started from, and `start` is the text that stood in the field before.
     this.writes = new Map(); // The last write of each document. The next one waits for it, because two at once can arrive in the wrong order.
   }
 

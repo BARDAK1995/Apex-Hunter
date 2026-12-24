@@ -178,7 +178,7 @@ function renderKpiStrip() {
   if (elTimeSub) {
     const parts = [];
     if (Number.isFinite(sumA.official_time_s)) parts.push(`Official ${sumA.official_time_s.toFixed(3)}s`);
-    const tel = sumA.telemetry_time_s ?? sumA.elapsed_s;
+    const tel = sumA.telemetry_time_s;
     if (Number.isFinite(tel)) parts.push(`Recorded ${tel.toFixed(3)}s`);
     elTimeSub.textContent = parts.join(" · ") || sumA.label;
   }
@@ -303,7 +303,7 @@ function setupGlobalEvents() {
   document.getElementById("compareSyncMode")?.addEventListener("change", onSyncSelect);
   bus.on("sync:changed", renderSyncSelectors);
   bus.on("segment:changed", () => {
-    if (state.syncGateMode === "segment") bus.emit("sync:changed", { compareSync: state.compareSync, syncGateMode: state.syncGateMode });
+    if (state.syncGateMode === "segment") bus.emit("sync:changed");
     renderSyncSelectors();
   });
 

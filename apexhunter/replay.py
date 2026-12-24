@@ -11,7 +11,7 @@ from raceapp.analytics.ranking import eligible_segment
 THROTTLE_ON_PCT = 50.0  # As in the reconstruction.
 
 # The name in the replay, the name in time_series, and the digits.
-SAMPLES = (("s_m", "s_m", 2), ("x", "x", 2), ("y", "y", 2), ("heading_deg", "heading_deg", 1), ("roll_deg", "roll_deg", 2),
+SAMPLES = (("x", "x", 2), ("y", "y", 2), ("heading_deg", "heading_deg", 1), ("roll_deg", "roll_deg", 2),
            ("pitch_deg", "pitch_deg", 2), ("mps", "speed_mps", 2), ("lat_g", "lat_g", 2), ("lon_g", "lon_g", 2),
            ("throttle_pct", "throttle_pct", 0), ("brake", "brake", 0), ("steer_deg", "steer_deg", 0))
 
@@ -59,7 +59,7 @@ def _brakings(trace: Trace) -> list[dict]:
 
 
 def replay(run: dict) -> dict | None:
-    """The motion of one run. The time is zero when the car crosses the start, and s_m is empty before the start and after the finish.
+    """The motion of one run. The time is zero when the car crosses the start.
     time_at_m holds the time at every metre of the course, so two runs compare by a difference.
     A recording that misses a part of the course has no replay, because its clock does not begin at the start."""
     series, by_metre, trace = run["time_series"], run["dist_series"], Trace(run)
@@ -83,7 +83,7 @@ def scene(bundle: dict) -> dict:
     """The cones, the gates and the best time of every section."""
     best = bundle["theoretical_optimal"]
     return {
-        "cones": [{"id": c["id"], "x": round(c["x"], 2), "y": round(c["y"], 2), "s_m": c["s_m"], "role": c["role"],
+        "cones": [{"id": c["id"], "x": round(c["x"], 2), "y": round(c["y"], 2),
                    "lying": c["type"] == "pointer", "points_rad": c["pointer_dir_rad"]} for c in bundle["cones"]],
         "gates": {name: {"x": g["east_m"], "y": g["north_m"], "heading_deg": g["heading_deg"], "width_m": round(g["width_m"], 2)}
                   for name in ("start", "finish") for g in [bundle["course"][f"{name}_gate"]]},

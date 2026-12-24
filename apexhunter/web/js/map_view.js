@@ -4,7 +4,7 @@
  * - Mapped cones (upright, pointer with direction arrow, start/finish gates, corridor boundaries)
  * - Clickable cones -> Camera Evidence Popover + Jump Video
  * - True-scale Tesla Model 3 oriented footprint (4.720 m x 1.849 m)
- * - Live left/right car-to-cone clearance whiskers ("how much room there is")
+ * - Live line from the car to the nearest cone, and the room left and right in numbers
  * - Multi-run racing lines colored by Speed / Time Delta / Braking & Regen / Lateral G / Clearance
  * - Interactive Start/Finish Gate Tuner (drag or drop at cursor -> Save & Recompute)
  */
@@ -83,10 +83,6 @@ function getCourseBounds(onlySegment = false) {
       for (const pt of course.centerline_xy) {
         if (pt && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) pts.push([pt[0], pt[1]]);
       }
-    } else if (Array.isArray(course?.east_m) && Array.isArray(course?.north_m)) {
-      for (let i = 0; i < course.east_m.length; i++) {
-        pts.push([course.east_m[i], course.north_m[i]]);
-      }
     }
     for (const c of state.bundle?.cones || []) {
       if (Number.isFinite(c.x) && Number.isFinite(c.y)) pts.push([c.x, c.y]);
@@ -146,10 +142,10 @@ function latGColor(latG) {
 }
 
 function brakeColor(lonG, brakeFlag, brakeState) {
-  if (brakeFlag || brakeState === "mech_brake" || brakeState === "mechanical" || brakeState === "trail_brake" || lonG < -0.35) {
+  if (brakeFlag || brakeState === "mech_brake" || brakeState === "trail_brake" || lonG < -0.35) {
     return "#f43f5e"; // Mechanical braking
   }
-  if (brakeState === "lift_regen" || brakeState === "regen" || lonG < -0.10) {
+  if (brakeState === "lift_regen" || lonG < -0.10) {
     return "#fb923c"; // EV regen decel
   }
   if (lonG > 0.12) return "#10b981"; // Acceleration
@@ -165,20 +161,7 @@ function clearanceColor(clrM) {
 }
 
 function getConeSlamQa() {
-  const qa = state.bundle?.cone_slam_qa || state.bundle?.cone_slam || null;
-  if (!qa || typeof qa !== "object") return null;
-  if (qa.applied === false || qa.enabled === false || qa.skipped === true) return null;
-  if (qa.status && !["locked", "ok", "applied"].includes(String(qa.status).toLowerCase())) return null;
-  return qa;
-}
-
-function pickNum(obj, keys) {
-  if (!obj) return null;
-  for (const k of keys) {
-    const v = obj[k];
-    if (typeof v === "number" && Number.isFinite(v)) return v;
-  }
-  return null;
+  return state.bundle?.cone_slam_qa || null;
 }
 
 function updateSlamBadge() {
@@ -190,15 +173,15 @@ function updateSlamBadge() {
     return;
   }
   el.hidden = false;
-  const scBefore = pickNum(qa, ["cone_scatter_before_m", "scatter_before_m", "median_scatter_before_m"]);
-  const scAfter = pickNum(qa, ["cone_scatter_after_m", "scatter_after_m", "median_scatter_after_m"]);
-  const hoBefore = pickNum(qa, ["heldout_reproj_before_m", "heldout_residual_before_m", "held_out_residual_before_m"]);
-  const hoAfter = pickNum(qa, ["heldout_reproj_after_m", "heldout_residual_after_m", "held_out_residual_after_m"]);
-  const sideBefore = pickNum(qa, ["side_cam_lat_before_m"]);
-  const sideAfter = pickNum(qa, ["side_cam_lat_after_m"]);
-  const rmsShift = pickNum(qa, ["pose_shift_rms_m", "rms_pose_shift_m", "rms_shift_m"]);
-  const maxShift = pickNum(qa, ["pose_shift_max_m", "max_pose_shift_m", "max_shift_m"]);
-  const stepMax = pickNum(qa, ["max_kinematic_step_err_m", "max_step_err_m", "kinematic_step_max_m"]);
+  const scBefore = qa.cone_scatter_before_m;
+  const scAfter = qa.cone_scatter_after_m;
+  const hoBefore = qa.heldout_reproj_before_m;
+  const hoAfter = qa.heldout_reproj_after_m;
+  const sideBefore = qa.side_cam_lat_before_m;
+  const sideAfter = qa.side_cam_lat_after_m;
+  const rmsShift = qa.pose_shift_rms_m;
+  const maxShift = qa.pose_shift_max_m;
+  const stepMax = qa.max_kinematic_step_err_m;
 
   const parts = ["Visual-Inertial Cone-SLAM Locked"];
   if (scBefore != null && scAfter != null) parts.push(`Cone scatter: ${fmtDist(scBefore, 2)} → ${fmtDist(scAfter, 2)}`);
@@ -230,7 +213,7 @@ function updateLegend() {
   if (state.showRawGps) {
     const runA = getRunA();
     const hasSlam = Boolean(getConeSlamQa());
-    const hasGpsImu = Boolean(runA?.time_series?.gps_x?.length || runA?.dist_series?.gps_x?.length);
+    const hasGpsImu = Boolean(runA?.time_series?.gps_x?.length);
     if (hasSlam && hasGpsImu) {
       diagLegend = `<span><b>━━</b> Cone-SLAM</span><span><b style="color:#a855f7">- -</b> GPS+IMU</span><span><b style="color:#f43f5e">···</b> Raw GPS</span>`;
     } else if (hasGpsImu) {
@@ -418,9 +401,8 @@ function draw() {
   ctx.stroke();
 
   // 1. Course Corridor Envelope Shading
-  const corridor = state.bundle?.corridor || state.bundle?.course;
-  const leftXY = corridor?.left_xy || corridor?.envelope_left_xy;
-  const rightXY = corridor?.right_xy || corridor?.envelope_right_xy;
+  const leftXY = state.bundle?.corridor?.left_xy;
+  const rightXY = state.bundle?.corridor?.right_xy;
   if (state.showCones && Array.isArray(leftXY) && Array.isArray(rightXY) && leftXY.length >= 2 && rightXY.length >= 2) {
     ctx.save();
     ctx.beginPath();
@@ -471,8 +453,8 @@ function draw() {
 
   // 3. Optional Pre-SLAM GPS+IMU & Raw GPS Diagnostic Overlays (comparing against solid Cone-SLAM line)
   if (state.showRawGps) {
-    const gx = runA?.time_series?.gps_x?.length ? runA.time_series.gps_x : runA?.dist_series?.gps_x;
-    const gy = runA?.time_series?.gps_y?.length ? runA.time_series.gps_y : runA?.dist_series?.gps_y;
+    const gx = runA?.time_series?.gps_x;
+    const gy = runA?.time_series?.gps_y;
     if (gx?.length && gy?.length) {
       ctx.save();
       ctx.strokeStyle = state.theme === "dark" ? "rgba(192, 132, 252, 0.65)" : "rgba(147, 51, 234, 0.58)";

@@ -161,7 +161,7 @@
         </div>
 
         <!-- Gate Tuner Bar (shown when Tune Gates is toggled on) -->
-        <div id="gateTuneBar" class="sub-toolbar gate-tune-bar" hidden>
+        <div id="gateTuneBar" class="sub-toolbar" hidden>
           <span class="tune-hint">Click/drag Start (green) or Finish (rose) gate on map, or drop at cursor:</span>
           <button id="btnDropStartGate" class="btn btn-xs btn-secondary">Set Start @ Cursor</button>
           <button id="btnDropFinishGate" class="btn btn-xs btn-secondary">Set Finish @ Cursor</button>
@@ -341,13 +341,13 @@
             </div>
 
             <div id="subtabInspector" class="subtab-pane" hidden>
-              <div id="segmentInspector" class="segment-inspector">
+              <div id="segmentInspector">
                 <div class="muted-placeholder">Click any segment on the waterfall or course map to drill into speeds, braking points, line tradeoffs, cone clearance &amp; coaching.</div>
               </div>
             </div>
 
             <div id="subtabCoaching" class="subtab-pane" hidden>
-              <div id="coachingList" class="coaching-list"></div>
+              <div id="coachingList"></div>
             </div>
 
             <div id="subtabBraking" class="subtab-pane" hidden>
@@ -407,7 +407,7 @@
         </div>
 
         <!-- Run Leaderboard & Inline Metadata Editor -->
-        <div class="paddock-card paddock-runs-card">
+        <div class="paddock-card">
           <div class="panel-head tight">
             <div>
               <h2>Run Matrix &amp; Official Times</h2>
@@ -501,7 +501,7 @@
 
         <!-- Event Health, Camera Sync & Diagnostics -->
         <div class="paddock-card paddock-diag-card">
-          <details id="diagDetails">
+          <details>
             <summary><strong>Event Diagnostics · Camera Sync, Lens Calibration &amp; Intake Alerts</strong> <span id="diagIssuesBadge" class="pill mono">0 alerts</span></summary>
             <div id="diagContent" class="diag-content mono"></div>
           </details>
@@ -559,7 +559,7 @@
           </label>
 
           <label id="vidExpCompareWrap" class="form-field" hidden>
-            <span class="form-label" id="vidExpCompareLabel">Compare Run (B)</span>
+            <span class="form-label">Compare Run (B)</span>
             <select id="vidExpRunB" class="select"></select>
           </label>
           <label id="vidExpSyncWrap" class="form-field" hidden>

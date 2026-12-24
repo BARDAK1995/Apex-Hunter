@@ -19,7 +19,7 @@ function curve(list, t, i, f) {
 export const unlessCones = (run) => (run.open_cones.length ? ", if it hit no cone" : "");
 
 /** The last index i with list[i] <= value, for a rising list. */
-export function floorIndex(list, value) {
+function floorIndex(list, value) {
   let low = 0, high = list.length - 1;
   if (value <= list[0]) return 0;
   if (value >= list[high]) return high;
@@ -102,8 +102,8 @@ class Track {
   /** The drawn line, with one point per course metre. Every run has the same number of points, so one line can turn into another. */
   #line() {
     const { points, before_s, after_s } = LEAD, { stations, timeAtStation } = this;
-    const count = stations.length, n = count + 2 * points, { t, replay: { mps, brake } } = this;
-    const line = { n, t: new Float32Array(n), s: new Float32Array(n), x: new Float32Array(n), z: new Float32Array(n), mps: new Float32Array(n), gap: new Float32Array(n), brake: new Float32Array(n) };
+    const count = stations.length, n = count + 2 * points, { t, replay: { mps } } = this;
+    const line = { n, t: new Float32Array(n), s: new Float32Array(n), x: new Float32Array(n), z: new Float32Array(n), mps: new Float32Array(n), gap: new Float32Array(n) };
     let j = 0; // The sample before a point. The times of the points rise, so it only moves on.
     for (let i = 0; i < n; i++) {
       const k = i - points, after = k - count + 1; // The place among the metres of the course, and the points after its end.
@@ -116,7 +116,6 @@ class Track {
       line.x[i] = curve(this.x, t, j, f);
       line.z[i] = curve(this.z, t, j, f);
       line.mps[i] = Math.max(3, between(mps, j, f));
-      line.brake[i] = brake[f < 0.5 ? j : j + 1];
       line.gap[i] = this.inGap(time) ? 1 : 0;
     }
     return line;

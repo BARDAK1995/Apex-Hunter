@@ -218,7 +218,7 @@ function runRow(r) {
   const id = runIdOf(r);
   const isBest = id === state.bundle.best_clean_run_id;
   const adj = runAdjustedTime(r);
-  const tel = r.telemetry_time_s ?? r.elapsed_s ?? r.nose_corrected_s;
+  const tel = r.telemetry_time_s;
   const off = r.official_time_s;
   const cones = Number(r.cone_penalties || 0);
   const dnf = Boolean(r.dnf);
@@ -243,7 +243,7 @@ function runRow(r) {
     <tr class="${rowCls}" data-run-id="${esc(id)}" data-recording="${esc(r.recording_key)}">
       <td><b>${esc(r.label || id)}</b></td>
       <td>${statusPill}${r.suspected_off_course ? ` <span class="pill pill-warn">Check line</span>` : ""}</td>
-      <td class="mono">${esc((r.clock_str || r.clock || "").slice(-8) || "—")}</td>
+      <td class="mono">${esc((r.clock || "").slice(-8) || "—")}</td>
       <td class="mono">${fmtNum(tel, 3)} ${r.raw_rank ? `<span class="pill">#${Number(r.raw_rank)}</span>` : ""}</td>
       <td><input class="cell-input" type="number" step="0.001" placeholder="—" value="${Number.isFinite(off) ? off : ""}" data-field="official_time_s" ${disabledAttr}></td>
       <td><input class="cell-input cell-cones" type="number" min="0" max="20" step="1" placeholder="?" value="${r.open_cones.length ? "" : cones}" data-field="cone_penalties" ${disabledAttr}></td>
@@ -371,35 +371,21 @@ function renderDiagnostics() {
         .join("<br>")
     : "Vision cone calibration not run yet.";
 
-  const slam = b.cone_slam_qa || b.cone_slam || null;
-  const slamActive = Boolean(
-    slam &&
-    typeof slam === "object" &&
-    slam.applied !== false &&
-    slam.enabled !== false &&
-    slam.skipped !== true &&
-    (!slam.status || ["locked", "ok", "applied"].includes(String(slam.status).toLowerCase()))
-  );
+  const slam = b.cone_slam_qa || null;
   let slamHtml = `<span style="color:var(--ink-muted)">GPS and IMU only. Process the full event to align the runs with the cones.</span>`;
-  if (slamActive) {
-    const pick = (keys) => {
-      for (const k of keys) {
-        if (typeof slam[k] === "number" && Number.isFinite(slam[k])) return slam[k];
-      }
-      return null;
-    };
-    const sc0 = pick(["cone_scatter_before_m", "scatter_before_m", "median_scatter_before_m"]);
-    const sc1 = pick(["cone_scatter_after_m", "scatter_after_m", "median_scatter_after_m"]);
-    const ho0 = pick(["heldout_reproj_before_m", "heldout_residual_before_m", "held_out_residual_before_m"]);
-    const ho1 = pick(["heldout_reproj_after_m", "heldout_residual_after_m", "held_out_residual_after_m"]);
-    const side0 = pick(["heldout_side_lat_before_m"]);
-    const side1 = pick(["heldout_side_lat_after_m"]);
-    const rms = pick(["pose_shift_rms_m", "rms_pose_shift_m", "rms_shift_m"]);
-    const maxS = pick(["pose_shift_max_m", "max_pose_shift_m", "max_shift_m"]);
-    const step = pick(["max_kinematic_step_err_m", "max_step_err_m", "kinematic_step_max_m"]);
-    const runsN = pick(["runs_optimized", "runs_refined", "n_runs_refined", "num_runs"]);
-    const conesN = pick(["cones_active", "multi_run_cones", "cones_total"]);
-    const obsN = pick(["observations_total", "observations_used", "n_observations"]);
+  if (slam) {
+    const sc0 = slam.cone_scatter_before_m;
+    const sc1 = slam.cone_scatter_after_m;
+    const ho0 = slam.heldout_reproj_before_m;
+    const ho1 = slam.heldout_reproj_after_m;
+    const side0 = slam.heldout_side_lat_before_m;
+    const side1 = slam.heldout_side_lat_after_m;
+    const rms = slam.pose_shift_rms_m;
+    const maxS = slam.pose_shift_max_m;
+    const step = slam.max_kinematic_step_err_m;
+    const runsN = slam.runs_optimized;
+    const conesN = slam.cones_active;
+    const obsN = slam.observations_total;
 
     const lines = [`<span class="pill pill-gain mono" style="margin-bottom:4px;display:inline-block">Cone-SLAM Locked</span>`];
     const movement = (label, a, b) => {
@@ -424,13 +410,6 @@ function renderDiagnostics() {
     }
     if (slam.finish_gate_snapped && Array.isArray(slam.finish_gate_cones) && slam.finish_gate_cones.length) {
       lines.push(`Finish gate snapped: <b>${esc(slam.finish_gate_cones.join(" / "))}</b>`);
-    }
-    if (lines.length === 1) {
-      for (const [k, v] of Object.entries(slam)) {
-        if (typeof v === "number" || typeof v === "string" || typeof v === "boolean") {
-          lines.push(`${esc(k)}: ${typeof v === "number" ? v.toFixed(3) : esc(v)}`);
-        }
-      }
     }
     slamHtml = lines.join("<br>");
   }
@@ -789,7 +768,7 @@ function drawSessionTrends() {
   const n = runs.length;
 
   const edgePad = Math.min(44, plotW / (n * 2.2));
-  const xAt = (i) => (n === 1 ? padL + plotW / 2 : padL + edgePad + (i / (n - 1)) * Math.max(10, plotW - 2 * edgePad));
+  const xAt = (i) => padL + edgePad + (i / (n - 1)) * Math.max(10, plotW - 2 * edgePad);
 
   const cleanRuns = runs.filter((r) => !outsideBaseline(r));
   const domainSrc = cleanRuns.length >= 2 ? cleanRuns : runs;
@@ -1138,7 +1117,7 @@ function drawSessionTrends() {
   }
 
   // 6. X-axis Run Labels, Clock & Same-Heat Cooldown Labels
-  const stepX = n > 1 ? (xAt(n - 1) - xAt(0)) / (n - 1) : plotW;
+  const stepX = (xAt(n - 1) - xAt(0)) / (n - 1);
   const compactLabels = stepX < 64;
   const every = Math.ceil(28 / stepX);
   ctx.save();

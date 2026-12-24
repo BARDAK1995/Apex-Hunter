@@ -178,8 +178,6 @@ export function runTimeOf(r) {
   if (!r) return null;
   if (Number.isFinite(r.official_time_s)) return r.official_time_s;
   if (Number.isFinite(r.telemetry_time_s)) return r.telemetry_time_s;
-  if (Number.isFinite(r.elapsed_s)) return r.elapsed_s;
-  if (Number.isFinite(r.nose_corrected_s)) return r.nose_corrected_s;
   return null;
 }
 export function runAdjustedTime(r) {
@@ -245,7 +243,6 @@ export function getActiveSegment() {
 export function getCourseLength() {
   const c = state.bundle?.course;
   if (Number.isFinite(c?.length_m) && c.length_m > 0) return c.length_m;
-  if (Number.isFinite(state.bundle?.course_length_m)) return state.bundle.course_length_m;
   const runA = getRunA();
   const grid = runA?.distance_grid_m;
   if (grid && grid.length) return grid[grid.length - 1];
@@ -255,31 +252,10 @@ export function getCourseLength() {
 // ---------- Data Normalization ----------
 function normalizeRunData(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const ds = raw.dist_series || {};
-  const grid = Array.isArray(raw.distance_grid_m)
-    ? raw.distance_grid_m
-    : Array.isArray(ds.s_m)
-    ? ds.s_m
-    : [];
-  const n = grid.length;
-
-  // Normalize heading_deg if only heading_rad is provided
-  let headingDeg = ds.heading_deg;
-  if (!Array.isArray(headingDeg) && Array.isArray(ds.heading_rad)) {
-    headingDeg = ds.heading_rad.map((r) => (Number.isFinite(r) ? (r * 180) / Math.PI : null));
-  }
-
-  // Normalize combined_g if absent
-  let combinedG = ds.combined_g;
-  if (!Array.isArray(combinedG) && Array.isArray(ds.lat_g) && Array.isArray(ds.lon_g)) {
-    combinedG = ds.lat_g.map((lx, i) => {
-      const ly = ds.lon_g[i];
-      return Number.isFinite(lx) && Number.isFinite(ly) ? Math.hypot(lx, ly) : null;
-    });
-  }
+  const grid = raw.distance_grid_m;
 
   // Normalize cameras.clips list
-  const clipsRaw = raw.cameras?.clips || raw.clips || [];
+  const clipsRaw = raw.cameras.clips;
   const clips = clipsRaw.map((c, idx) => ({
     clip_idx: c.clip_idx ?? idx,
     stamp: c.stamp || "",
@@ -304,12 +280,7 @@ function normalizeRunData(raw) {
     ...raw,
     id: raw.id ?? raw.run_id ?? "",
     distance_grid_m: grid,
-    dist_len: n,
-    dist_series: {
-      ...ds,
-      heading_deg: headingDeg || [],
-      combined_g: combinedG || [],
-    },
+    dist_series: raw.dist_series,
     time_series: raw.time_series || {},
     cameras: { ...(raw.cameras || {}), clips },
     segments: segList,
@@ -369,8 +340,6 @@ export function sampleAtDist(runData, distM) {
   const inear = f < 0.5 ? i0 : i1;
 
   return {
-    dist_m: distM,
-    idx: inear,
     t: interpNum(ds.t, i0, i1, f),
     x: interpNum(ds.x, i0, i1, f),
     y: interpNum(ds.y, i0, i1, f),
@@ -383,7 +352,6 @@ export function sampleAtDist(runData, distM) {
     brake: ds.brake ? Number(ds.brake[inear] || 0) : 0,
     brake_state: ds.brake_state ? ds.brake_state[inear] : null,
     steer_deg: interpNum(ds.steer_deg, i0, i1, f),
-    understeer_deg: interpNum(ds.understeer_deg, i0, i1, f),
     line_offset_m: interpNum(ds.line_offset_m, i0, i1, f),
     clearance_left_m: interpNum(ds.clearance_left_m, i0, i1, f),
     clearance_right_m: interpNum(ds.clearance_right_m, i0, i1, f),
@@ -548,8 +516,6 @@ export function getRunBMatchState(runA, runB, cursorDist) {
       gapS: dtFromSync,
       gapM: 0,
       finished: false,
-      notStarted: false,
-      anchorDist: s0,
       anchorLabel: anchor.shortLabel,
       isMidCourse: anchor.isMidCourse,
     };
@@ -567,8 +533,6 @@ export function getRunBMatchState(runA, runB, cursorDist) {
       gapS: null,
       gapM: 0,
       finished: false,
-      notStarted: false,
-      anchorDist: s0,
       anchorLabel: anchor.shortLabel,
       isMidCourse: anchor.isMidCourse,
     };
@@ -579,14 +543,12 @@ export function getRunBMatchState(runA, runB, cursorDist) {
   let distB;
   let tB = targetTB;
   let finished = false;
-  let notStarted = false;
 
   if (targetTB > boundsB.tMax + 0.005) {
     finished = true;
     distB = boundsB.dMax;
     tB = boundsB.tMax;
   } else if (targetTB < boundsB.tMin - 0.005) {
-    notStarted = true;
     distB = boundsB.dMin;
     tB = boundsB.tMin;
   } else {
@@ -607,9 +569,6 @@ export function getRunBMatchState(runA, runB, cursorDist) {
     gapS: dtFromSync,
     gapM: distB - cursorDist,
     finished,
-    notStarted,
-    finishAgoS: finished ? targetTB - boundsB.tMax : 0,
-    anchorDist: s0,
     anchorLabel: anchor.shortLabel,
     isMidCourse: anchor.isMidCourse,
   };
@@ -634,9 +593,6 @@ export function setSyncOption(optionValue, { autoCompareVideo = false } = {}) {
     state.syncGateMode = optionValue;
   }
   bus.emit("sync:changed", {
-    compareSync: state.compareSync,
-    syncGateMode: state.syncGateMode,
-    syncGateDist: state.syncGateDist,
     autoCompareVideo: Boolean(autoCompareVideo),
   });
 }
@@ -648,9 +604,6 @@ export function pinSyncHere(distM = state.cursorDist) {
   state.syncGateDist = clamped;
   const isOpt = state.runBId === OPTIMAL_ID;
   bus.emit("sync:changed", {
-    compareSync: state.compareSync,
-    syncGateMode: state.syncGateMode,
-    syncGateDist: state.syncGateDist,
     autoCompareVideo: !isOpt,
   });
   showToast(
@@ -706,10 +659,8 @@ export function videoLocationAtRunTime(runData, runT, camera = "front") {
   const camPts = Math.max(0, (primaryPts ?? 0) + offset);
   return {
     clip,
-    camera,
     relpath: relpath || null,
     pts_s: camPts,
-    primary_pts_s: primaryPts,
     seq,
     available: hasLocalClip(relpath),
   };

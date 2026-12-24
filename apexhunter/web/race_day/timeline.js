@@ -75,7 +75,7 @@ export class Timeline {
     this.view = null; // The shown part of the course and the scale, which glide to their goals.
     this.actions = { seek, corner, held };
     this.fix = null; // The stretch of the headline.
-    this.pin = null; // The place of the largest difference in speed, with the text for it.
+    this.pin = null; // The place of the largest difference in speed.
     this.others = [];
     this.pressed = null; // The section under the finger.
     this.#listen();

@@ -2,8 +2,8 @@
  * Interactive G-G Friction Circle & Traction Utilization Diagram (HiDPI Canvas 2D)
  * - Concentric G rings (0.5g, 1.0g, 1.25g, 1.5g) + Event Grip Envelope ring
  * - Full-lap scatter cloud (Run B + Run A) + bright highlight for active segment
- * - Live animated cursor dot + fading 0.8s trail comet synced to cursorDist
- * - Traction Utilization %, Peak Combined G, Trail-Braking % & Quadrant breakdown
+ * - Live animated cursor dot + fading 0.85s trail comet synced to cursorDist
+ * - Live and peak combined G, traction utilization % and trail-braking %
  */
 import {
   bus,
@@ -165,7 +165,7 @@ function draw() {
     if (runA) drawEnvelope(runA, colA, [], 0.08);
   }
 
-  // 2. Live 0.8s Comet Trail + Animated Cursor Dot (Run A + Ghost Car B)
+  // 2. Live 0.85s Comet Trail + Animated Cursor Dot (Run A + Ghost Car B)
   const drawComet = (run, color, isPrimary, distM) => {
     if (!run) return;
     const cur = sampleAtDist(run, distM);

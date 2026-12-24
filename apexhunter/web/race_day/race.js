@@ -27,7 +27,7 @@ export class Race {
 
   setEvent(event, a, b) {
     this.event = event;
-    this.whole = { kind: "course", id: null, start_m: 0, end_m: event.course.length_m };
+    this.whole = { kind: "course", start_m: 0, end_m: event.course.length_m };
     this.stretch = this.whole;
     this.slots.forEach((slot, i) => Object.assign(slot, { run: [a, b][i], before: null, share: 1 }));
     this.jump.share = 1;

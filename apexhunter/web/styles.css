@@ -1,5 +1,5 @@
 /* Apex Hunter
- * Dual Theme: Dark Pit-Wall (default) + High-Contrast Outdoor Daylight (bright paddock sun)
+ * Two themes. The light one is for bright sun in the paddock and is the default. The dark one is for the pit wall.
  */
 
 :root {
@@ -900,10 +900,8 @@ body.theme-light .map-legend {
 .paddock-trends-card, .paddock-review-card,
 .paddock-diag-card { grid-column: 1 / -1; }
 .paddock-review-card summary { font-size: 12px; font-weight: 600; color: var(--run-a); cursor: pointer; }
-.paddock-review-card .panel-head { flex-wrap: wrap; }
 .paddock-review-card .panel-subtitle { white-space: normal; line-height: 1.55; }
 .paddock-review-card details .table-scroll { margin-top: 8px; }
-#passLinks { flex-wrap: wrap; }
 #passReview { width: min(100%, 760px); margin: 0 auto; font-size: 12px; }
 #passPlayer { width: 100%; border-radius: 6px; background: var(--bg); margin-top: 6px; }
 #vidExpReview { font-size: 12px; color: var(--ink-dim); line-height: 1.5; border-left: 2px solid var(--run-a); padding-left: 9px; }

@@ -1,7 +1,7 @@
 """Check Apex Hunter end to end against the three recorded events.
 
   server   a race day through the HTTP API, from the first upload to the report
-  browser  the dashboard in headless Chrome or Edge, with browser_check.mjs
+  browser  the dashboard and the race-day page in headless Chrome, Edge or Chromium, with browser_check.mjs
   video    MP4 exports, decoded in full
 
     python -B tests/verify_app.py

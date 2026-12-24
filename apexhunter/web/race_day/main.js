@@ -206,7 +206,7 @@ function fly(seconds = 1.3, keep = false) {
   coursePose = null;
   resizeCharts(); // Most of the time it only reads, so it comes before measure() writes.
   measure();
-  return rig.go(LIVE[page.view], calm.matches ? 0 : seconds, keep);
+  rig.go(LIVE[page.view], calm.matches ? 0 : seconds, keep);
 }
 
 // ---------- Words ----------
@@ -265,7 +265,7 @@ function phrase() {
 /** Say what fits now. Other words cover other parts of the scene. */
 function speak() { if (headline.say(phrase())) texts = null; }
 
-/** The stretch where the first run lost or gained the most, and the way to play it. */
+/** The button that plays the stretch where the first run lost or gained the most. */
 const playFound = (found) => found && { text: "Play this stretch", run: () => act(() => actions.open(found.segment_ids)) };
 
 function courseWords() {
@@ -927,7 +927,7 @@ function drawLabels(metre, sa, sb) {
     if (page.everyone && !rig.moving) for (const t of event.tracks) {
       if (t === race.a || t === race.b) continue;
       const at = t.at(race.timeOf(t), {});
-      labels.put(t.id, { x: at.x, y: 1.5, z: at.z, rank: page.wake === t ? 0.8 : 8, kind: "car tag", far: 2, content: [{ text: page.wake === t ? t.label : t.label.replace("Run ", ""), kind: "dim" }] });
+      labels.put(t.id, { x: at.x, y: 1.5, z: at.z, rank: page.wake === t ? 0.8 : 8, kind: "car tag", far: 2, content: [{ text: page.wake === t ? t.label : t.label.replace("Run ", "") }] });
     }
   }
   labels.sweep();

@@ -34,13 +34,12 @@ export class Day {
       return { run, track: event.track(run.id) ?? null, node, value, seconds: null, chosen: false, long: 0, drawn: 0 };
     });
     this.plot.replaceChildren(...this.columns.map((c) => c.node));
-    this.plot.style.setProperty("--runs", this.columns.length);
     this.root.style.setProperty("--runs", this.columns.length);
   }
 
   /** Show the times of the whole run, or of one section. `armed` is 0 while the driver chooses the first car. `racing` says that all runs race now, and then live() gives the lines and their numbers. */
   show({ a, b, segment, everyone, armed, racing }) {
-    this.state = { a, b, segment, everyone, armed };
+    this.state = { segment, armed };
     const live = racing && this.moving;
     this.plot.classList.toggle("back", everyone && this.moving && !live); // The race of all runs is over or waits.
     this.moving = live;
@@ -54,7 +53,7 @@ export class Day {
       const { run, track, node, seconds } = column;
       const role = track && (track === a ? "a" : track === b ? "b" : "");
       column.chosen = Boolean(role);
-      node.className = ["run", role, !track && "none", run.open_cones.length && "open", (run.suspected_off_course || run.cone_penalties || run.dnf) && "doubt", everyone && "awake"].filter(Boolean).join(" ");
+      node.className = ["run", role, !track && "none", run.open_cones.length && "open", (run.suspected_off_course || run.cone_penalties || run.dnf) && "doubt"].filter(Boolean).join(" ");
       node.dataset.side = close && role ? (index(track) < index(track === a ? b : a) ? "left" : "right") : "";
       if (!live) this.#write(column, seconds === null ? "" : seconds.toFixed(2));
       node.setAttribute("aria-label", [`${run.label}, ${seconds === null ? "no time" : `${seconds.toFixed(3)} s`}${role ? ", in the race" : ""}.`, this.actions.about(run)].filter(Boolean).join(" "));

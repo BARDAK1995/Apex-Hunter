@@ -28,9 +28,9 @@ const along = (d, f, a, b, m, n) => a + (b - a) * f - f * (1 - f) * ((2 - f) * m
 /** The piece of a growing list in which x lies. */
 const pieceOf = (t, x) => { let [a, b] = [0, t.length - 1]; while (b - a > 1) { const k = (a + b) >> 1; if (t[k] > x) b = k; else a = k; } return a; };
 
-/** A smooth curve through values at growing places. Its ends have the given slopes, or they are free. */
-export function spline(t, v, first = null, last = null) {
-  const m = bending(t, v, first, last);
+/** A smooth curve through values at growing places. Its first end has the given slope, or it is free. Its last end is free. */
+function spline(t, v, first = null) {
+  const m = bending(t, v, first);
   return (x) => { const i = pieceOf(t, x), d = t[i + 1] - t[i]; return along(d, (x - t[i]) / d, v[i], v[i + 1], m[i], m[i + 1]); };
 }
 

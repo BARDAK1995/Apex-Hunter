@@ -13,7 +13,6 @@ export class Airfield {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
     this.renderer.toneMapping = THREE.NoToneMapping; // Every shader makes its own picture from the light.
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace; // So a program serves both the page and the picture on the road.
-    this.renderer.info.autoReset = false;
     this.scene = new THREE.Scene();
     this.scene.matrixWorldAutoUpdate = false; // It is done once for each picture, and up to three pictures of the scene are drawn for it.
     this.camera = new THREE.PerspectiveCamera(35, 1, 0.4, REACH);
@@ -242,7 +241,6 @@ export class Airfield {
   /** Draw the picture. In the evening and with a low camera the damp ground mirrors the lamps and the cones, so that image is drawn first. */
   render() {
     const { camera, renderer } = this;
-    renderer.info.reset();
     this.scene.updateMatrixWorld();
     camera.updateMatrixWorld();
     const e = camera.matrixWorld.elements;

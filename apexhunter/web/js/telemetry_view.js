@@ -143,7 +143,7 @@ function updateReadout(runA, runB) {
     `<span class="ro-item"><span class="ro-label">Lat</span><b>${fmtSigned(sA.lat_g, 2, "g")}</b></span>`,
     `<span class="ro-item"><span class="ro-label">Lon</span><b>${fmtSigned(sA.lon_g, 2, "g")}</b></span>`,
     `<span class="ro-item"><span class="ro-label">Pedal</span><b>${fmtNum(sA.throttle_pct, 0)}%</b></span>`,
-    `<span class="ro-item"><span class="ro-label">Brake</span><b class="${sA.brake || sA.brake_state === "mech_brake" || sA.brake_state === "trail_brake" ? "val-loss" : ""}">${sA.brake || sA.brake_state === "mech_brake" || sA.brake_state === "trail_brake" ? "ON" : (sA.brake_state === "lift_regen" || sA.brake_state === "regen" ? "REGEN" : "OFF")}</b></span>`,
+    `<span class="ro-item"><span class="ro-label">Brake</span><b class="${sA.brake || sA.brake_state === "mech_brake" || sA.brake_state === "trail_brake" ? "val-loss" : ""}">${sA.brake || sA.brake_state === "mech_brake" || sA.brake_state === "trail_brake" ? "ON" : (sA.brake_state === "lift_regen" ? "REGEN" : "OFF")}</b></span>`,
     `<span class="ro-item"><span class="ro-label">Steer</span><b>${fmtSigned(sA.steer_deg, 0, "°")}</b></span>`,
   );
   if (Number.isFinite(sA.line_offset_m)) {
@@ -434,10 +434,10 @@ function draw() {
         const st = runA.dist_series.brake_state?.[idx];
         const ped = runA.dist_series.throttle_pct?.[idx] ?? 0;
         const lon = runA.dist_series.lon_g?.[idx] ?? 0;
-        if (brk || st === "mech_brake" || st === "mechanical" || st === "trail_brake") {
+        if (brk || st === "mech_brake" || st === "trail_brake") {
           ctx.fillStyle = "rgba(244, 63, 94, 0.16)";
           ctx.fillRect(xMap(visA.xs[k]) - 1, yTop, 3, yBot - yTop);
-        } else if (st === "lift_regen" || st === "regen" || (ped < 8 && lon < -0.14)) {
+        } else if (st === "lift_regen" || (ped < 8 && lon < -0.14)) {
           ctx.fillStyle = "rgba(251, 146, 60, 0.13)";
           ctx.fillRect(xMap(visA.xs[k]) - 1, yTop, 3, yBot - yTop);
         }
@@ -479,7 +479,7 @@ function draw() {
       if (runB) drawTrace(ctx, visB.xs, offB, gapB, xMap, yMap, colB, 1.3, [4, 3]);
       drawTrace(ctx, visA.xs, offA, gapA, xMap, yMap, colA, 1.8);
 
-      // Overlay cone-room dots along bottom-to-top scale (0..3.5m) wherever a cone is close
+      // Overlay cone-room dots along bottom-to-top scale (0..3.0m) wherever a cone is close
       for (let k = 0; k < visA.idxs.length; k++) {
         const clr = runA.dist_series.clearance_min_m?.[visA.idxs[k]];
         if (!Number.isFinite(clr) || clr > 3.0) continue;

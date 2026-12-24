@@ -194,7 +194,7 @@ def compare(a: Path, b: Path) -> bool:
                 print(f"      {line}"[:220])
             same &= not tally.changed
         if absent:
-            print(f"  on one side only: {', '.join(absent)}")
+            print(f"  missing on one side or both: {', '.join(absent)}")
             same = False
     print("\nIDENTICAL" if same else "\nDIFFERENT", "(build clocks, file times, folder path and file digests excluded)")
     return same

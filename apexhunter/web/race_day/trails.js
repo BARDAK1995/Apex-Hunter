@@ -148,7 +148,7 @@ export class Trail {
       ...view,
       uCore: { value: 0.11 }, uCorePx: { value: 1.7 }, uHalo: { value: 1.3 }, uHaloPx: { value: 11 }, uMostPx: { value: 30 },
       uColor: { value: color }, uEdge: { value: color === LIGHT.a ? LIGHT.edgeA : LIGHT.edgeB }, uNow: { value: 0 }, uFrom: { value: -10 }, uTo: { value: 1e4 }, uAhead: { value: 0.5 }, uOutside: { value: 0.16 },
-      uPulse: { value: 0 }, uPulseStart: { value: 0 }, uDash: { value: 1 }, uPower: { value: 1 },
+      uPulse: { value: 0 }, uPulseStart: { value: 0 }, uDash: { value: 1 },
     };
     for (const key of OWN) this.uniforms[key + "B"] = this.uniforms[key];
     this.mesh = drawing(new THREE.BufferGeometry(), new THREE.ShaderMaterial({
@@ -165,7 +165,7 @@ export class Trail {
         }`,
       fragmentShader: `
         varying vec4 f; varying vec2 other; varying vec2 road; varying float pace; varying float second; ${ACROSS}
-        uniform sampler2D uTile; uniform vec3 uColor, uEdge, uColorB, uEdgeB; uniform float uNow, uNowB, uFrom, uTo, uAhead, uOutside, uPulse, uPulseStart, uPulseStartB, uDash, uPower;
+        uniform sampler2D uTile; uniform vec3 uColor, uEdge, uColorB, uEdgeB; uniform float uNow, uNowB, uFrom, uTo, uAhead, uOutside, uPulse, uPulseStart, uPulseStartB, uDash;
         void main() {
           vec4 g = across(1.0, 1.1);
           bool two = second > .5; vec3 color = two ? uColorB : uColor, rim = two ? uEdgeB : uEdge;
@@ -197,7 +197,7 @@ export class Trail {
             paint = vec4(color * g.z + rim * g.w, g.z + g.w) * there * mix(min(1.0, .3 + uAhead * .75), 1.0, driven);
             paint.rgb *= mix(1.0, .66 + .62 * texture2D(uTile, road / 2.3).r, smoothstep(.05, .012, unit)); // The stones of the road show through the paint.
           }
-          gl_FragColor = mix(paint, light, uNight) * uPower;
+          gl_FragColor = mix(paint, light, uNight);
         }`,
     }), 5);
   }
@@ -588,27 +588,27 @@ export class Sheet {
   }
 }
 
-const PALETTE = ["a", "b", "white", "ember", "cone"]; // Marks in one of these colours follow the hour.
+const PALETTE = ["a", "b", "white"]; // The colours of the marks. They follow the hour.
 const inkOf = (color) => PALETTE.findIndex((key) => LIGHT[key] === color);
-const RIMS = ["edgeA", "edgeB", "edgeA", "edgeA", "edgeB"];
+const RIMS = ["edgeA", "edgeB", "edgeA"];
 
-/** Separate short lines with their own colours. The corner view uses them for the pairs of places and the marks on the road. */
+/** Separate short lines in the colours of the palette. The corner view uses them for the pairs of places and the marks on the road. */
 export class Lines {
-  constructor(view, room, { core = 0.03, corePx = 0.8, halo = 0.12, haloPx = 2.8 } = {}) {
+  constructor(view, room) {
     this.room = room;
     this.uniforms = {
-      ...view, uCore: { value: core }, uCorePx: { value: corePx }, uHalo: { value: halo }, uHaloPx: { value: haloPx }, uMostPx: { value: 14 }, uPower: { value: 1 }, uNow: { value: 1e4 },
+      ...view, uCore: { value: 0.03 }, uCorePx: { value: 0.8 }, uHalo: { value: 0.12 }, uHaloPx: { value: 2.8 }, uMostPx: { value: 14 }, uPower: { value: 1 }, uNow: { value: 1e4 },
       uInk: { value: PALETTE.map((key) => LIGHT[key]) }, uRim: { value: RIMS.map((key) => LIGHT[key]) },
     };
     const strips = Array.from({ length: room }, (_, i) => [i * 4, 2]);
-    const g = roomFor(room * 4, [["position", 3], ["along", 3], ["side", 1], ["tint", 3], ["form", 3]], stripIndex(...strips));
+    const g = roomFor(room * 4, [["position", 3], ["along", 3], ["side", 1], ["form", 3]], stripIndex(...strips));
     this.mesh = drawing(g, new THREE.ShaderMaterial({
       uniforms: this.uniforms, ...layered,
       vertexShader: `
-        attribute vec3 along; attribute float side; attribute vec3 tint; attribute vec3 form; varying vec3 c; varying vec3 rim; varying vec2 f;
+        attribute vec3 along; attribute float side; attribute vec3 form; varying vec3 c; varying vec3 rim; varying vec2 f;
         uniform vec3 uInk[${PALETTE.length}]; uniform vec3 uRim[${PALETTE.length}]; ${RIBBON}
         void main() {
-          int k = int(form.x + .5); c = form.x < -.5 ? tint : uInk[k]; rim = form.x < -.5 ? tint * .3 : uRim[k]; f = form.yz;
+          int k = int(form.x + .5); c = uInk[k]; rim = uRim[k]; f = form.yz;
           gl_Position = ribbon(position, along, side, vec2(0.0), 0.0, vec3(1.0, .8, .35 * form.y));
         }`,
       fragmentShader: `
@@ -626,7 +626,7 @@ export class Lines {
   /** Each line is { from: [x, y, z], to, color, at, dim }. It appears at the moment `at`. */
   set(lines) {
     const g = this.mesh.geometry;
-    const { position, along, side, tint, form } = g.attributes;
+    const { position, along, side, form } = g.attributes;
     lines.slice(0, this.room).forEach(({ from, to, color, at = -1e3, dim = 1 }, i) => {
       const d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
       const length = Math.hypot(...d) || 1;
@@ -634,7 +634,6 @@ export class Lines {
         position.setXYZ(i * 4 + k, ...p);
         along.setXYZ(i * 4 + k, ...d.map((v) => v / length));
         side.setX(i * 4 + k, k % 2 ? 1 : -1);
-        tint.setXYZ(i * 4 + k, color.r, color.g, color.b);
         form.setXYZ(i * 4 + k, inkOf(color), dim, at);
       });
     });
@@ -698,7 +697,7 @@ export class Flares {
     if (strength < 0.01) return;
     const place = [x, y, z, color, strength, size_m, least_px, rays];
     const car = [LIGHT.a, LIGHT.b].indexOf(color);
-    if (car >= 0) { this.places[car].set(x, y, z, 1); this.marks[car].push(place); } else this.#write(place, color === LIGHT.ember || color === LIGHT.crowd ? 3 : 0);
+    if (car >= 0) { this.places[car].set(x, y, z, 1); this.marks[car].push(place); } else this.#write(place, color === LIGHT.ember ? 3 : 0);
   }
 
   /** `mark` is 1 for the first car, 2 for the second one, 3 for the car of another run, and 0 for a lamp. */

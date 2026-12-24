@@ -47,33 +47,33 @@ const CAM_LABELS = {
 };
 
 const LAYOUT_SPECS = {
-  single: (angle) => [{ slot: "main", runSide: "blink", cam: angle }],
+  single: (angle) => [{ runSide: "blink", cam: angle }],
   dual_fr: () => [
-    { slot: "front", runSide: "blink", cam: "front" },
-    { slot: "back", runSide: "blink", cam: "back" },
+    { runSide: "blink", cam: "front" },
+    { runSide: "blink", cam: "back" },
   ],
   quad: () => [
-    { slot: "front", runSide: "blink", cam: "front" },
-    { slot: "back", runSide: "blink", cam: "back" },
-    { slot: "lr", runSide: "blink", cam: "left_repeater", mirror: true },
-    { slot: "rr", runSide: "blink", cam: "right_repeater", mirror: true },
+    { runSide: "blink", cam: "front" },
+    { runSide: "blink", cam: "back" },
+    { runSide: "blink", cam: "left_repeater", mirror: true },
+    { runSide: "blink", cam: "right_repeater", mirror: true },
   ],
   six: () => [
-    { slot: "lp", runSide: "blink", cam: "left_pillar" },
-    { slot: "front", runSide: "blink", cam: "front" },
-    { slot: "rp", runSide: "blink", cam: "right_pillar" },
-    { slot: "lr", runSide: "blink", cam: "left_repeater", mirror: true },
-    { slot: "back", runSide: "blink", cam: "back" },
-    { slot: "rr", runSide: "blink", cam: "right_repeater", mirror: true },
+    { runSide: "blink", cam: "left_pillar" },
+    { runSide: "blink", cam: "front" },
+    { runSide: "blink", cam: "right_pillar" },
+    { runSide: "blink", cam: "left_repeater", mirror: true },
+    { runSide: "blink", cam: "back" },
+    { runSide: "blink", cam: "right_repeater", mirror: true },
   ],
   compare: (angle) => [
-    { slot: "cmpA", runSide: "A", cam: angle },
-    { slot: "cmpB", runSide: "B", cam: angle },
+    { runSide: "A", cam: angle },
+    { runSide: "B", cam: angle },
   ],
 };
 
 let tilesContainer, stageEl, hudCanvas, hudCtx, emptyEl, scrubberEl;
-let tileEntries = []; // [{ spec, wrap, video, badge, unavail, currentSrc, pendingSeek }]
+let tileEntries = []; // [{ spec, video, badge, unavail, currentSrc, pendingSeek }]
 let playRaf = 0;
 let lastFrameTs = 0;
 let playRunT = 0; // Active run elapsed seconds during continuous playback
@@ -136,7 +136,7 @@ function rebuildTiles() {
     wrap.append(video, badge, unavail);
     tilesContainer.append(wrap);
 
-    const entry = { spec, wrap, video, badge, unavail, currentSrc: "", pendingSeek: null };
+    const entry = { spec, video, badge, unavail, currentSrc: "", pendingSeek: null };
     const applyPendingSeek = () => {
       if (entry.pendingSeek != null && video.readyState >= 1) {
         const target = clamp(entry.pendingSeek, 0, Math.max(0, (video.duration || 60) - 0.02));
@@ -171,19 +171,19 @@ function rebuildTiles() {
 
 function targetRunTimeForTile(tile, baseDist) {
   const { run, tag } = resolveRunForSide(tile.spec.runSide);
-  if (!run) return { run: null, tag, runT: null };
+  if (!run) return null;
 
   // In Ghost Race mode, lock Video B to the exact same elapsed time from the chosen sync gate!
   if (tag === "B") {
     const runA = getRunA();
     const matchB = getRunBMatchState(runA, run, baseDist);
     if (matchB && Number.isFinite(matchB.tB)) {
-      return { run, tag, runT: matchB.tB };
+      return matchB.tB;
     }
   }
 
   const s = sampleAtDist(run, baseDist);
-  return { run, tag, runT: s && Number.isFinite(s.t) ? s.t : null };
+  return s && Number.isFinite(s.t) ? s.t : null;
 }
 
 function syncVideosToCursor(forceSeek = false) {
@@ -200,7 +200,7 @@ function syncVideosToCursor(forceSeek = false) {
 
   for (const entry of tileEntries) {
     const { run, summary, tag } = resolveRunForSide(entry.spec.runSide);
-    const { runT } = targetRunTimeForTile(entry, state.cursorDist);
+    const runT = targetRunTimeForTile(entry, state.cursorDist);
     const camLabel = CAM_LABELS[entry.spec.cam] || entry.spec.cam.toUpperCase();
     const runLbl = summary?.label || (tag === "A" ? "Run A" : "Run B");
 
@@ -533,7 +533,6 @@ function drawHud() {
   const isBrake = Boolean(s.brake) || s.brake_state === "mech_brake" || s.brake_state === "trail_brake";
   const isRegen = !isBrake && (
     s.brake_state === "lift_regen" ||
-    s.brake_state === "regen" ||
     (throttle < 8 && (s.lon_g ?? 0) < -0.12)
   );
   hudCtx.fillStyle = isBrake ? "#f43f5e" : isRegen ? "#fb923c" : "rgba(255,255,255,0.10)";

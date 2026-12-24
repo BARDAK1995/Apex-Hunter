@@ -485,11 +485,10 @@ export class Crowd {
     });
     this.shadows = new Shadows(MAX_RUNS);
     this.group.add(this.shadows.mesh);
-    this.begin();
   }
 
   /** Start a picture. In the place of a chosen car a silver car is only an outline, and directly before the eye it is not shown, so it never covers the paint of a chosen car. `chosen` holds the places of the chosen cars, and `eye` is the place of the camera. */
-  begin(chosen = [], eye = null) {
+  begin(chosen, eye) {
     this.chosen = chosen;
     this.eye = eye;
     this.list = [];
@@ -497,7 +496,7 @@ export class Crowd {
 
   add(state) {
     const { x, z, h, pitch, roll } = state;
-    const clear = this.eye ? smooth(CLOSE, CLEAR, Math.hypot(x - this.eye.x, this.eye.y, z - this.eye.z)) : 1;
+    const clear = smooth(CLOSE, CLEAR, Math.hypot(x - this.eye.x, this.eye.y, z - this.eye.z));
     if (clear < GONE || this.list.length >= MAX_RUNS) return;
     this.list.push({ x, z, h, pitch, roll, clear, glass: Math.max(0, ...this.chosen.map((c) => glassOf(c, state))) });
   }

@@ -16,7 +16,7 @@ function axes(az, el) {
 /**
  * A pose that shows all `points` in the free part of the screen.
  * `free` is that part as shares of the screen, { x, y, w, h }, with x and y as its middle from -1 to 1.
- * It also returns how well the points fill the two directions and how deep each point lies.
+ * It also returns how well the points fill the two directions.
  */
 export function framed(points, az, el, fov, aspect, free, margin = 0.9) {
   const tan = Math.tan(fov * RAD / 2), wide = tan * aspect * free.w * margin, high = tan * free.h * margin;
@@ -74,16 +74,14 @@ export class Rig {
     return Math.abs(az) + Math.abs(el) > 0.03 || Math.abs(zoom - 1) > 0.03 || Math.abs(x) + Math.abs(z) > 0.5;
   }
 
-  /** Glide to another view. It resolves when the camera has arrived. `keep` keeps what the fingers did to the view. */
+  /** Glide to another view. `keep` keeps what the fingers did to the view. */
   go(live, seconds = 1.35, keep = false) {
-    this.finish?.();
     this.live = live;
     this.from = this.shown ? { ...this.shown } : null;
     if (!keep) this.own = { az: 0, el: 0, zoom: 1, x: 0, z: 0 };
     this.share = this.from && seconds > 0 ? 0 : 1;
     this.seconds = seconds;
     this.changed();
-    return this.share === 1 ? Promise.resolve() : new Promise((done) => { this.finish = done; });
   }
 
   get moving() { return this.share < 1; }
@@ -97,10 +95,7 @@ export class Rig {
   step(dt) {
     if (!this.held) this.loose = Math.max(0, this.loose - dt / 0.5);
     this.pull = 1 - Math.exp(-dt * 7);
-    if (this.share < 1) {
-      this.share = Math.min(1, this.share + dt / this.seconds);
-      if (this.share === 1) { this.finish?.(); this.finish = null; }
-    }
+    if (this.share < 1) this.share = Math.min(1, this.share + dt / this.seconds);
   }
 
   /** Set the camera for this moment. */

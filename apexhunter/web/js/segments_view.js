@@ -333,8 +333,8 @@ function renderBrakingZones() {
                 <td class="mono">${fmtDist(z.start_m, 1)}</td>
                 <td class="mono">${fmtSignedDist(diffM)}</td>
                 <td class="mono">${fmtDist(z.braking_dist_m ?? (z.end_m - z.start_m), 1)}</td>
-                <td class="mono">${fmtMph(z.entry_mph, 1)} → ${fmtMph(z.min_mph ?? z.release_mph, 1)}</td>
-                <td class="mono val-loss">${fmtNum(z.peak_brake_g ?? z.peak_decel_g, 2)}g</td>
+                <td class="mono">${fmtMph(z.entry_mph, 1)} → ${fmtMph(z.min_mph, 1)}</td>
+                <td class="mono val-loss">${fmtNum(z.peak_brake_g, 2)}g</td>
                 <td><span class="pill ${z.type === "regen" ? "pill-warn" : "pill-loss"}">${esc(z.type || "brake")}</span></td>
                 <td class="mono">${fmtDist(z.trail_brake_dist_m, 1)}</td>
               </tr>
@@ -428,7 +428,7 @@ function renderHeatPlaybook() {
         ? `<span class="${pr.delta_vs_prev_s <= 0 ? "val-gain" : "val-loss"}">vs Prev: <b>${fmtSigned(pr.delta_vs_prev_s, 2, "s")}</b></span>`
         : "";
       const targetSpd = Number.isFinite(tr.entry_mph) && Number.isFinite(tr.apex_mph) && Number.isFinite(tr.exit_mph)
-        ? `Trace (${esc(tr.source_run_label || tr.best_run_label || "Best")}) · <b>${fmtMph(tr.entry_mph, 0)}→${fmtMph(tr.apex_mph, 0)}→${fmtMph(tr.exit_mph, 0)} ${u}</b>`
+        ? `Trace (${esc(tr.source_run_label)}) · <b>${fmtMph(tr.entry_mph, 0)}→${fmtMph(tr.apex_mph, 0)}→${fmtMph(tr.exit_mph, 0)} ${u}</b>`
         : "";
       const mySpd = pr && Number.isFinite(pr.entry_mph) && Number.isFinite(pr.apex_mph) && Number.isFinite(pr.exit_mph)
         ? `${esc(runALabel)}: <b class="val-a">${fmtMph(pr.entry_mph, 0)}→${fmtMph(pr.apex_mph, 0)}→${fmtMph(pr.exit_mph, 0)} ${u}</b>`
@@ -445,7 +445,7 @@ function renderHeatPlaybook() {
               ${item.strategy_tag ? `<span class="pb-tag ${tagClass(item.strategy_tag)}">${esc(item.strategy_tag)}</span>` : ""}
             </div>
             <div class="panel-tools">
-              ${swing ? `<span class="pill pill-warn mono">${swing}</span>` : ""}
+              <span class="pill pill-warn mono">${swing}</span>
               <button class="btn btn-xs btn-primary" data-pb-ghost="${esc(item.segment_id)}" data-pb-run="${esc(tr.source_run_id)}" title="Start Run A and ${esc(tr.source_run_label)} together at this corner entry">Ghost Race Corner →</button>
             </div>
           </div>

@@ -86,7 +86,6 @@ body:not(.ready) :is(#deck, .say, .step, #place, #labels, #back, #sun, #next, .s
 .label.on { opacity: 1; }
 .label .words { position: absolute; left: 0; top: 0; white-space: nowrap; display: flex; gap: 6px; padding: 2px 4px; font-size: 14px; line-height: 1.2; font-weight: 600; text-shadow: 0 0 2px var(--halo), 0 0 2px var(--halo), 0 0 3px var(--halo), 0 0 6px var(--halo), 0 1px 10px var(--halo); }
 .label i { position: absolute; left: 0; top: -.5px; width: 1px; height: 1px; background: color-mix(in srgb, var(--text) 75%, transparent); transform-origin: 0 50%; }
-.label .dim { font-weight: 600; }
 .label.tag .words { font-size: 13px; }
 .label.fix .words { background: var(--text); color: var(--ground); text-shadow: none; padding: 5px 13px 5px 11px; border-radius: 15px; align-items: center; font-weight: 700; }
 .label.fix .words span:first-child::before { content: ""; display: inline-block; border: 5px solid transparent; border-left: 8px solid var(--ground); border-right: 0; margin-right: 7px; }

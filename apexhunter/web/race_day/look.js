@@ -16,7 +16,7 @@ export function setLook(hour) { const next = colorsAt(hour); if (Object.keys(nex
 /** Give a value to the style sheet. A value that the node has already is not written, because after a write the browser finds the style of the node and of everything in it again. */
 export function give(node, name, value) { if (node.style.getPropertyValue(name) !== value) node.style.setProperty(name, value); }
 
-/** The colours that glide while the hour changes, with the only parts of the page that use them. The others change once, at the middle, and stand on the whole page. */
+/** The colours that glide while the hour changes, with the only parts of the page that use them. The others change once, early in the afternoon, and stand on the whole page. */
 const PARTS = { paintA: ".run.a, #newer", paintB: ".run.b", cone: "#brief" };
 
 /** Write the colours to the page. */

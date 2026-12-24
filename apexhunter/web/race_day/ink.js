@@ -26,7 +26,7 @@ export function inks(hour) {
 /** The colours for the shaders, as they appear on the screen. */
 const light = (hex) => new THREE.Color().setRGB(...parts(hex).map((v) => v / 255));
 const PAINT = {
-  a: [EVENING.a, DAY.a], b: ["#4f90ff", DAY.b], ember: ["#d9b39f", "#f4f4ef"], white: ["#f4f5f7", "#ffffff"], cone: [EVENING.cone, DAY.cone],
+  a: [EVENING.a, DAY.a], b: ["#4f90ff", DAY.b], ember: ["#d9b39f", "#f4f4ef"], white: ["#f4f5f7", "#ffffff"],
   crowd: ["#a9bcd2", "#eceef1"], lampA: ["#fff0d2", "#fff0d2"], lampB: ["#cfe0ff", "#cfe0ff"], red: ["#ff2a16", "#ff2a16"], edgeA: ["#000000", "#1c1500"], edgeB: ["#000000", "#ffffff"],
 };
 const pairs = Object.fromEntries(Object.entries(PAINT).map(([k, pair]) => [k, pair.map(light)]));

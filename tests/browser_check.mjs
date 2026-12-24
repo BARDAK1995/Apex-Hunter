@@ -1,5 +1,5 @@
 /**
- * Drives the dashboard in a headless browser for verify_app.py. Each check prints one JSON line.
+ * Drives the dashboard and the race-day page in a headless browser for verify_app.py. Each check prints one JSON line.
  * A check acts like a driver and fails when the page or the server does not hold what it should.
  */
 import assert from "node:assert/strict";
@@ -597,7 +597,7 @@ await check("A race from a section shows both films side by side", async () => {
   assert.ok(target !== "_optimal" && target !== last);
   const section = await page(() => store.getSegments()[4].id);
   const ways = {
-    "the playbook": () => click("#heatPlaybookList button[data-action=ghost], #heatPlaybookList button"),
+    "the playbook": () => click("#heatPlaybookList button[data-pb-ghost]"),
     "Sync Here": () => click("#btnSyncHere"),
     "the sync list": () => choose("#compareSyncSelect", `seg:${section}`),
   };
@@ -1105,7 +1105,7 @@ await check("Copies that come together, stop or have another format leave no bro
   await until("The refusal", async () => (await said("#said")).startsWith("The event was not saved."));
   await sleep(300);
   assert.match(await said("#said"), /^The event was not saved\./, "Another message replaced the refusal.");
-  await page(() => { window.refuseWrites = false; window.writeTime = 20; });
+  await page(() => { window.refuseWrites = false; });
 
   const again = withOtherKeys(event);
   await page(() => { window.shortAnswers = true; }); // An answer of the storage can hold only a part of the replays that must go.

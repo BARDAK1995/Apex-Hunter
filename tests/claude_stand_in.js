@@ -3,6 +3,7 @@
  * It keeps documents in localStorage, answers late as the real one does and hands out frozen data.
  * A test sets window.refuseWrites, and in localStorage reads_events, reads_plans or reads_replays to "silent", "old" or "refused".
  * It finds in window.heard which collections have a listener. A query answers with two documents at most when window.shortAnswers is set.
+ * window.writeTime is the time in milliseconds that a write or a single read takes. Without it, or with 0, that time is 20 ms.
  */
 window.claude = {
   async use(name) {
