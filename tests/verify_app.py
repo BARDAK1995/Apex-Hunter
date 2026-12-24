@@ -35,6 +35,7 @@ from urllib.parse import quote
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from raceapp.media import get_ffmpeg_exe
 from apexhunter.server import start_background_server
 
 SALEM = "Salem TestnTune"
@@ -306,7 +307,6 @@ def run_browser_stage(suite: Suite) -> None:
 def render(api: Api, event: str, **options) -> tuple[Path, dict]:
     """Render a film, decode every frame and compare the file with its name and its result."""
     import cv2
-    import imageio_ffmpeg
 
     began = datetime.now().replace(microsecond=0)
     job_id = api.ok("POST", at(event, "export-video"), options)["job_id"]
@@ -320,7 +320,7 @@ def render(api: Api, event: str, **options) -> tuple[Path, dict]:
     path = api.server.workspace_root / event / OUT / "exports" / film["filename"]
     data = path.read_bytes()
     assert 0 < data.find(b"moov") < data.find(b"mdat"), "A browser cannot start this film before it has all of it."
-    probe = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-xerror", "-i", path, "-f", "null", "-"], capture_output=True, text=True)
+    probe = subprocess.run([get_ffmpeg_exe(), "-xerror", "-i", path, "-f", "null", "-"], capture_output=True, text=True)
     assert probe.returncode == 0, probe.stderr[-500:]
     assert re.search(r"Video: h264.* yuv420p", probe.stderr), probe.stderr
     reader = cv2.VideoCapture(str(path))

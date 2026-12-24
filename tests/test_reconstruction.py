@@ -1,12 +1,15 @@
 """Counter, motion and review invariants of the reconstruction."""
 
 import json
+import os
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import numpy as np
 
+from raceapp.media import get_ffmpeg_exe
 from raceapp.telemetry.cone_slam import _joint_contacts, _pack_run_observations, _with_beams
 from raceapp.telemetry.fusion import GRAVITY_MPS2, motion_steps
 from raceapp.vision.calibration import _track_split, side_mount, build_nominal_side_model, level_ray, side_origin
@@ -14,6 +17,23 @@ from raceapp.vision.beams import observe, registration_anchors
 from raceapp.vision.course_map import _opening_edges
 from raceapp.vision.landmarks import combine_review, rear_base
 from raceapp.vision.postpass import _rear_vertical, review
+
+
+class FFmpegTests(unittest.TestCase):
+    def test_the_bundled_version_wins_over_path_and_the_environment_wins_over_both(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bundled = Path(folder) / "binaries" / "ffmpeg-test"
+            bundled.parent.mkdir()
+            bundled.touch()
+            with patch.dict(os.environ, IMAGEIO_FFMPEG_EXE=""), patch("shutil.which", return_value="on-path"), \
+                    patch("imageio_ffmpeg.__file__", str(Path(folder) / "__init__.py")), \
+                    patch("imageio_ffmpeg.get_ffmpeg_exe", return_value="ffmpeg"):  # The answer after a failed check.
+                self.assertEqual(get_ffmpeg_exe(), str(bundled))
+                os.environ["IMAGEIO_FFMPEG_EXE"] = "my-ffmpeg"
+                self.assertEqual(get_ffmpeg_exe(), "my-ffmpeg")
+                del os.environ["IMAGEIO_FFMPEG_EXE"]
+                bundled.unlink()
+                self.assertEqual(get_ffmpeg_exe(), "on-path")
 
 
 class GateSetupTests(unittest.TestCase):

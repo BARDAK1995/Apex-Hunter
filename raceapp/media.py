@@ -2,32 +2,31 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
 from collections import deque
-from functools import lru_cache
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
 
+import imageio_ffmpeg
 import numpy as np
 
 
-@lru_cache(maxsize=1)
 def get_ffmpeg_exe():
-    try:
-        import imageio_ffmpeg
+    """Return the FFmpeg of IMAGEIO_FFMPEG_EXE, or the one of imageio-ffmpeg, or the one on PATH.
 
-        exe = imageio_ffmpeg.get_ffmpeg_exe()
-        if exe and Path(exe).is_file():
-            return exe
-    except (ImportError, RuntimeError):
-        pass
-    found = shutil.which("ffmpeg")
-    if found:
-        return found
-    raise RuntimeError("Install imageio-ffmpeg or put FFmpeg on PATH.")
+    The function of the package with this name starts its own file once as a check. That
+    check can fail on a busy computer, and the package then takes the one on PATH until
+    the program ends. That one can be too old for this app.
+    """
+    own = (Path(imageio_ffmpeg.__file__).parent / "binaries").glob("ffmpeg-*")
+    found = os.getenv("IMAGEIO_FFMPEG_EXE") or next(own, None) or shutil.which("ffmpeg")
+    if not found:
+        raise RuntimeError("Install imageio-ffmpeg or put FFmpeg on PATH.")
+    return str(found)
 
 
 _PTS = re.compile(rb"\bn:\s*(\d+)\s+pts:\s*-?\d+\s+pts_time:\s*([\d.e+\-]+)")
