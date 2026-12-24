@@ -1,0 +1,18 @@
+# Lets another project install the reconstruction and the app with "pip install -e". The app itself starts without it.
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "apex-hunter"
+description = "Reconstruction and analysis of autocross runs from Tesla dashcam clips"
+requires-python = ">=3.10,<3.13"
+license = { file = "LICENSE" }
+dynamic = ["version", "dependencies"]
+
+[tool.setuptools.packages.find]
+include = ["raceapp*", "apexhunter*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "apexhunter.__version__" }
+dependencies = { file = ["requirements.txt"] }

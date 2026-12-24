@@ -16,6 +16,7 @@
 !docs/images/*.jpg
 __pycache__/
 *.pyc
+*.egg-info/
 .venv/
 /.ruff_cache/
 .apexhunter.lock
