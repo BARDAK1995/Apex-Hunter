@@ -9,8 +9,37 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..700&display=swap">
 <link rel="stylesheet" href="race_day/page.css">
-<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.min.js" } }</script>
+<!-- The small build of three.js asks for the large build of its core. The second entry gives it the small one. -->
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.min.js", "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.core.js": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.core.min.js" } }</script>
+<!-- Every module of the page stands here. Without this list the browser finds them one round after the other, because it must read a module before it knows what the module imports. -->
 <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.min.js">
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.core.min.js">
+<link rel="modulepreload" href="race_day/main.js">
+<link rel="modulepreload" href="race_day/store.js">
+<link rel="modulepreload" href="race_day/data.js">
+<link rel="modulepreload" href="race_day/race.js">
+<link rel="modulepreload" href="race_day/compare.js">
+<link rel="modulepreload" href="race_day/stage.js">
+<link rel="modulepreload" href="race_day/camera.js">
+<link rel="modulepreload" href="race_day/corner.js">
+<link rel="modulepreload" href="race_day/labels.js">
+<link rel="modulepreload" href="race_day/timeline.js">
+<link rel="modulepreload" href="race_day/charts.js">
+<link rel="modulepreload" href="race_day/day.js">
+<link rel="modulepreload" href="race_day/headline.js">
+<link rel="modulepreload" href="race_day/next_run.js">
+<link rel="modulepreload" href="race_day/look.js">
+<link rel="modulepreload" href="race_day/scene.js">
+<link rel="modulepreload" href="race_day/car.js">
+<link rel="modulepreload" href="race_day/ink.js">
+<link rel="modulepreload" href="race_day/trails.js">
+<link rel="modulepreload" href="race_day/light.js">
+<link rel="modulepreload" href="race_day/ground.js">
+<link rel="modulepreload" href="race_day/sky.js">
+<link rel="modulepreload" href="race_day/place.js">
+<link rel="modulepreload" href="race_day/body.js">
+<link rel="modulepreload" href="js/brief.js">
+<link rel="modulepreload" href="js/measure.js">
 </head>
 <body>
 <canvas id="gl" tabindex="0" aria-label="The race in three dimensions. Drag to turn the view. The arrow keys move the time, with Shift they step through the corners, and the space bar plays."></canvas>

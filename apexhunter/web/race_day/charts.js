@@ -1,5 +1,6 @@
 /** The charts above the time line. Speed, pedals, steering and grip of both runs share its scale and its playhead. Dashes mean that nothing was recorded. */
 import { ink, print, tone } from "./look.js";
+import { FONT, Still } from "./timeline.js";
 import { MPS_TO_KMH, MPS_TO_MPH } from "../js/measure.js";
 
 const cache = new WeakMap();
@@ -17,6 +18,13 @@ function byMetre(track) {
   return found;
 }
 
+/** The lowest and the highest value from i0 to i1 in some lists. */
+function bounds(lists, i0, i1) {
+  let [low, high] = [Infinity, -Infinity];
+  for (const list of lists) for (let i = i0; i <= i1; i++) { if (list[i] < low) low = list[i]; if (list[i] > high) high = list[i]; }
+  return [low, high];
+}
+
 export class Charts {
   constructor(root, grip, race, timeline) {
     Object.assign(this, { root, grip, race, timeline });
@@ -24,6 +32,9 @@ export class Charts {
     this.pen = this.canvas.getContext("2d");
     this.ring = grip.querySelector("canvas");
     this.ringPen = this.ring.getContext("2d");
+    this.curves = new Still(root);
+    this.words = new Still(root);
+    this.circles = new Still(grip);
   }
 
   resize() {
@@ -35,22 +46,51 @@ export class Charts {
     }
     this.width = this.root.clientWidth;
     this.height = this.root.clientHeight;
+    this.size = this.grip.clientWidth;
+    for (const still of [this.curves, this.words]) still.resize(this.width, 0, this.height, ratio);
+    this.circles.resize(this.size, 0, this.size, ratio);
+    // A pen keeps these until its canvas gets another size.
+    this.pen.font = FONT(600);
+    this.ringPen.font = FONT(500); this.ringPen.textAlign = "center"; this.ringPen.textBaseline = "middle";
   }
 
   draw(metric) {
-    if (!this.width || !this.timeline.view) return;
-    const { pen, race, timeline: line, width: W, height: H, ratio } = this;
-    pen.setTransform(ratio, 0, 0, ratio, 0, 0);
-    pen.clearRect(0, 0, W, H);
+    if (!this.width || !this.height || !this.timeline.view) return;
+    const { canvas, pen, race, timeline: line, width: W, height: H, ratio } = this;
+    const { stretch, a, b, solo } = race;
+    const { from, to } = line.view;
+    const range = [Math.max(0, Math.floor(line.station(0))), Math.min(race.event.course.stations.length - 1, Math.ceil(line.station(W)))]; // The first and the last metre that is shown.
+    const rows = this.curves.draw([stretch, a, b, metric, ink, from, to], (p) => this.#curves(p, metric, range));
+    const places = this.words.draw([stretch.kind, solo, metric, ink, rows[0].min, rows[0].max], (p) => this.#words(p, rows));
+    const xa = clamp(line.x(race.slots[0].station), 0, W);
+    pen.resetTransform();
+    pen.clearRect(0, 0, canvas.width, canvas.height);
+    this.curves.show(pen);
+    pen.scale(ratio, ratio);
+    pen.strokeStyle = ink.text; pen.lineWidth = 2;
+    pen.beginPath(); pen.moveTo(xa, 0); pen.lineTo(xa, H); pen.stroke();
+    pen.resetTransform();
+    this.words.show(pen); // No line covers a word.
+    pen.scale(ratio, ratio);
+    // The values of this moment.
+    rows.forEach(({ key, bars, scale, digits, base }, i) => race.racing.forEach(({ state }, r) => {
+      const text = bars ? (state.brake ? "on" : "off") : (state[key] * scale).toFixed(digits).replace("-", "−");
+      print(pen, text, places[i] + r * (bars ? 26 : 46), base, r ? ink.b : ink.a);
+    }));
+    this.#ring(range);
+  }
+
+  /** The curves of both runs. It returns the rows with their scales. */
+  #curves(pen, metric, [i0, i1]) {
+    const { race, timeline: line, width: W, height: H } = this;
     const runs = race.racing.map(({ run }) => byMetre(run));
     const { stations } = race.event.course;
-    const [i0, i1] = [Math.max(0, Math.floor(line.station(0))), Math.min(stations.length - 1, Math.ceil(line.station(W)))];
     const unit = metric ? "km/h" : "mph";
     const factor = metric ? MPS_TO_KMH : MPS_TO_MPH;
-    const speeds = runs.flatMap((r) => r.mps.slice(i0, i1 + 1)).map((v) => v * factor);
     const step = metric ? 20 : 10;
-    const [low, high] = [Math.floor(Math.min(...speeds) / step) * step, Math.ceil(Math.max(...speeds) / step) * step];
-    const turn = Math.max(60, ...runs.flatMap((r) => r.steer.slice(i0, i1 + 1).map(Math.abs)));
+    const [slowest, fastest] = bounds(runs.map((r) => r.mps), i0, i1);
+    const [low, high] = [Math.floor(slowest * factor / step) * step, Math.ceil(fastest * factor / step) * step];
+    const turn = Math.max(60, ...bounds(runs.map((r) => r.steer), i0, i1).map(Math.abs));
     const rows = [
       { name: "Speed", unit, key: "mps", share: 0.38, min: low, max: high, scale: factor, digits: 0, ticks: Array.from({ length: Math.floor((high - low) / (step * 2)) + 1 }, (_, k) => low + k * step * 2).filter((v) => v > low) },
       { name: "Accelerator", unit: "%", key: "throttle", share: 0.17, min: 0, max: 100, scale: 1, digits: 0, ticks: [] },
@@ -59,111 +99,114 @@ export class Charts {
       { name: "Grip to the right", unit: "g", key: "lat", share: 0.19, min: -1.3, max: 1.3, scale: 1, digits: 2, ticks: [0] },
     ];
     const total = rows.reduce((a, r) => a + r.share, 0);
-    const now = race.racing.map((s) => s.state);
-    const xa = clamp(line.x(race.slots[0].station), 0, W);
     const { start_m, end_m, kind } = race.stretch;
+    pen.lineWidth = 1; pen.strokeStyle = tone(0.13);
     for (const g of race.event.segments) {
-      const x = Math.round(line.x(g.start_m)) + 0.5;
-      if (g.start_m === 0 || x < 0 || x > W) continue;
-      pen.strokeStyle = tone(0.13); pen.lineWidth = 1;
-      pen.beginPath(); pen.moveTo(x, 0); pen.lineTo(x, H); pen.stroke();
+      const edge = Math.round(line.x(g.start_m)) + 0.5;
+      if (g.start_m === 0 || edge < 0 || edge > W) continue;
+      pen.beginPath(); pen.moveTo(edge, 0); pen.lineTo(edge, H); pen.stroke();
     }
+    const x = (i) => line.x(stations[i]);
     let y = 0;
-    const [names, ticks] = [[], []]; // Text is written last, so that no line covers it.
-    pen.textBaseline = "alphabetic";
     for (const row of rows) {
       const h = row.share / total * H;
+      row.base = y + 13;
+      const { key, bars, scale, min, ticks } = row;
       const [top, bottom] = [y + 20, y + h - 5];
-      const at = (v) => bottom - (v * row.scale - row.min) / (row.max - row.min) * (bottom - top);
-      if (!row.bars) {
-        for (const tick of row.ticks) {
-          const ty = Math.round(bottom - (tick - row.min) / (row.max - row.min) * (bottom - top)) + 0.5;
-          pen.strokeStyle = tone(0.16); pen.lineWidth = 1;
-          pen.beginPath(); pen.moveTo(0, ty); pen.lineTo(W, ty); pen.stroke();
-          if (tick) ticks.push([String(tick), ty - 4]);
-        }
+      const unitPx = (bottom - top) / (row.max - min);
+      const at = (v) => bottom - (v * scale - min) * unitPx;
+      if (!bars) {
+        pen.lineWidth = 1; pen.strokeStyle = tone(0.16);
+        row.lines = ticks.map((tick) => Math.round(bottom - (tick - min) * unitPx) + 0.5);
+        for (const ty of row.lines) { pen.beginPath(); pen.moveTo(0, ty); pen.lineTo(W, ty); pen.stroke(); }
       }
-      runs.map((_, r) => r).reverse().forEach((r) => { // The first run lies over the second one.
-        const values = runs[r][row.key];
+      pen.lineWidth = 2; pen.lineJoin = "round";
+      for (let r = runs.length - 1; r >= 0; r--) { // The first run lies over the second one.
+        const { [key]: values, hole } = runs[r];
         pen.strokeStyle = pen.fillStyle = r ? ink.b : ink.a;
-        if (row.bars) {
-          const by = y + 19 + r * 9;
+        if (bars) {
           for (let i = i0; i < i1; i++) {
             if (!values[i]) continue;
             let j = i; while (j < i1 && values[j]) j++;
-            pen.beginPath(); pen.roundRect(line.x(stations[i]), by, Math.max(2, line.x(stations[j]) - line.x(stations[i])), 6, 3); pen.fill();
+            pen.beginPath(); pen.roundRect(x(i), y + 19 + r * 9, Math.max(2, x(j) - x(i)), 6, 3); pen.fill();
             i = j;
           }
-          return;
+          continue;
         }
-        for (const hole of [false, true]) {
+        for (const dashed of [false, true]) {
           pen.beginPath();
           let open = false;
           for (let i = i0; i <= i1; i++) {
-            const mine = (runs[r].hole[i] || (hole && runs[r].hole[i - 1])) === hole;
-            if (!mine) { open = false; continue; }
-            const [px, py] = [line.x(stations[i]), at(values[i])];
-            if (open) pen.lineTo(px, py); else pen.moveTo(px, py);
+            if ((hole[i] || (dashed && hole[i - 1])) !== dashed) { open = false; continue; }
+            if (open) pen.lineTo(x(i), at(values[i])); else pen.moveTo(x(i), at(values[i]));
             open = true;
           }
-          pen.setLineDash(hole ? [2, 4] : []);
-          pen.lineWidth = 2; pen.lineJoin = "round"; pen.stroke(); pen.setLineDash([]);
+          pen.setLineDash(dashed ? [2, 4] : []);
+          pen.stroke();
         }
-      });
-      names.push({ row, base: y + 13 });
+        pen.setLineDash([]);
+      }
       y += h;
     }
     pen.fillStyle = `${ink.ground}99`;
     if (kind !== "course") { pen.fillRect(0, 0, line.x(start_m), H); pen.fillRect(line.x(end_m), 0, W, H); }
-    pen.strokeStyle = ink.text; pen.lineWidth = 2;
-    pen.beginPath(); pen.moveTo(xa, 0); pen.lineTo(xa, H); pen.stroke();
-    // The names of the rows with the values of this moment.
-    pen.font = "500 13px Archivo, sans-serif"; pen.textAlign = "right";
-    for (const [text, base] of ticks) print(pen, text, W - 1, base, ink.quiet);
-    pen.font = "600 13px Archivo, sans-serif"; pen.textAlign = "left";
-    for (const { row, base } of names) {
-      const write = (text, x, color) => print(pen, text, x, base, color);
-      let x = write(row.name, 0, ink.text) + 8;
-      const read = (s) => (row.bars ? (s.brake ? "on" : "off") : (s[row.key] * row.scale).toFixed(row.digits).replace("-", "−"));
-      for (const [r, s] of now.entries()) { write(read(s), x, r ? ink.b : ink.a); x += row.bars ? 26 : 46; }
-      if (row.unit) write(row.unit, x - 4, ink.quiet);
-    }
-    this.#ring(runs, now, i0, i1);
+    return rows;
   }
 
-  /** Grip as the direction of the force. Braking is up, and each ring is half a g. */
-  #ring(runs, now, i0, i1) {
-    const { ringPen: pen, ratio } = this;
-    const size = this.grip.clientWidth;
-    if (!size) return;
-    pen.setTransform(ratio, 0, 0, ratio, 0, 0);
-    pen.clearRect(0, 0, size, size);
-    const [m, g] = [size / 2, size / 2 / 1.42];
+  /** The words of the rows. It returns where the values of each row begin. */
+  #words(pen, rows) {
+    const { race, width: W } = this;
+    pen.font = FONT(500); pen.textAlign = "right";
+    for (const { ticks, lines } of rows) lines?.forEach((y, k) => { if (ticks[k]) print(pen, String(ticks[k]), W - 1, y - 4, ink.quiet); });
+    pen.font = FONT(600); pen.textAlign = "left";
+    return rows.map(({ name, unit, base }) => {
+      const x = print(pen, name, 0, base, ink.text) + 8;
+      if (unit) print(pen, unit, x + race.racing.length * 46 - 4, base, ink.quiet);
+      return x;
+    });
+  }
+
+  /** The rings of the grip, and a dot for every second metre of both runs. */
+  #circles(pen, [i0, i1], m, g, at) {
     pen.fillStyle = `${ink.ground}b8`; pen.beginPath(); pen.arc(m, m, m - 1, 0, 7); pen.fill();
     pen.lineWidth = 1;
     for (const r of [0.5, 1]) { pen.strokeStyle = r === 1 ? tone(0.5) : tone(0.22); pen.beginPath(); pen.arc(m, m, r * g, 0, 7); pen.stroke(); }
     pen.strokeStyle = tone(0.22);
     pen.beginPath(); pen.moveTo(m - g, m); pen.lineTo(m + g, m); pen.moveTo(m, m - g); pen.lineTo(m, m + g); pen.stroke();
+    pen.globalAlpha = 0.28;
+    this.race.racing.forEach(({ run }, r) => {
+      const { lat, lon } = byMetre(run);
+      pen.fillStyle = r ? ink.b : ink.a;
+      for (let i = i0; i <= i1; i += 2) { const [x, y] = at(lat[i], lon[i]); pen.beginPath(); pen.arc(x, y, 1.3, 0, 7); pen.fill(); }
+    });
+  }
+
+  /** Grip as the direction of the force. Braking is up, and each ring is half a g. */
+  #ring(range) {
+    const { ring, ringPen: pen, race, size, ratio } = this;
+    if (!size) return;
+    const [m, g] = [size / 2, size / 2 / 1.42];
     const at = (lat, lon) => [m + lat * g, m + lon * g];
-    for (const r of runs.keys()) {
-      pen.fillStyle = r ? ink.b : ink.a; pen.globalAlpha = 0.28;
-      for (let i = i0; i <= i1; i += 2) { const [x, y] = at(runs[r].lat[i], runs[r].lon[i]); pen.beginPath(); pen.arc(x, y, 1.3, 0, 7); pen.fill(); }
-      pen.globalAlpha = 1;
-    }
-    this.race.racing.forEach(({ run, time }, r) => {
+    this.circles.draw([race.a, race.b, ink, ...range], (p) => this.#circles(p, range, m, g, at));
+    pen.resetTransform();
+    pen.clearRect(0, 0, ring.width, ring.height);
+    this.circles.show(pen);
+    pen.scale(ratio, ratio);
+    race.racing.forEach(({ run, time, state }, r) => {
       const past = {};
-      pen.strokeStyle = r ? ink.b : ink.a;
-      for (let k = 14; k > 0; k--) {
-        const [p, q] = [k, k - 1].map((n) => { run.at(time - n * 0.07, past); return at(past.lat, past.lon); });
-        pen.globalAlpha = (1 - k / 15) * 0.9; pen.lineWidth = 3;
+      const place = (k) => { run.at(time - k * 0.07, past); return at(past.lat, past.lon); };
+      pen.strokeStyle = r ? ink.b : ink.a; pen.lineWidth = 3;
+      for (let k = 14, p = place(k); k > 0; k--) {
+        const q = place(k - 1);
+        pen.globalAlpha = (1 - k / 15) * 0.9;
         pen.beginPath(); pen.moveTo(...p); pen.lineTo(...q); pen.stroke();
+        p = q;
       }
       pen.globalAlpha = 1;
-      const [x, y] = at(now[r].lat, now[r].lon);
-      pen.fillStyle = r ? ink.paintB : ink.paintA; pen.beginPath(); pen.arc(x, y, r ? 5 : 6, 0, 7); pen.fill();
+      pen.fillStyle = r ? ink.paintB : ink.paintA; pen.beginPath(); pen.arc(...at(state.lat, state.lon), r ? 5 : 6, 0, 7); pen.fill();
       pen.strokeStyle = ink.rim; pen.lineWidth = 1.5; pen.stroke();
     });
-    pen.font = "500 13px Archivo, sans-serif"; pen.fillStyle = ink.quiet; pen.textAlign = "center"; pen.textBaseline = "middle";
+    pen.fillStyle = ink.quiet;
     pen.fillText("Brakes", m, m - g - 8);
     pen.fillText("1 g", m + g * 0.71 + 13, m + g * 0.71 + 8);
   }

@@ -9,7 +9,16 @@ const STRETCH = 3; // A driver can work on one place at a time, so a stretch has
 // The smallest differences that are worth a word. Next run uses the same steps for speed and braking.
 const STEP = { mps: 0.7, brake_m: 5, throttle_m: 5, path_m: 1.5 };
 
-/** The comparison of run `a` with run `b`, which are tracks of the event. `words` is the wording of brief.js. */
+/** A function that works out the answer for each argument once and then gives the same one again. It fits answers that never change. */
+function once(answer) {
+  const known = new Map();
+  return (about) => {
+    if (!known.has(about)) known.set(about, answer(about));
+    return known.get(about);
+  };
+}
+
+/** The comparison of run `a` with run `b`, which are tracks of the event. `words` is the wording of brief.js. Two runs always compare in the same way, so it keeps the answers that take long to find. */
 export function comparison(event, a, b, words, metric) {
   const { split, braking, fault } = event;
   const unit = metric ? "km/h" : "mph";
@@ -74,7 +83,7 @@ export function comparison(event, a, b, words, metric) {
   }
 
   /** Why the clocks parted in a section, as at most three short sentences, and the section before it when the speeds already differed at the entry. */
-  function reasons(segment) {
+  const reasons = once((segment) => {
     const against = faults([segment]);
     if (against.length) return { lines: against, before: null };
     const lines = [];
@@ -99,13 +108,13 @@ export function comparison(event, a, b, words, metric) {
     const lost = [a, b].filter(unseen).map((t) => t.label);
     if (lost.length) lines.push(`Part of ${lost.join(" and ")} was not recorded here.`);
     return { lines, before };
-  }
+  });
 
   /** The place of the largest advantage of the run that was faster in a section. */
-  function advantage(segment) {
+  const advantage = once((segment) => {
     const diff_s = total([segment]);
     return diff_s ? widest(segment, Math.sign(diff_s)) : null;
-  }
+  });
 
   /** What a row of sections gave or cost run a, or null when one of them cannot be compared. `fair` is false when the difference does not count. */
   function verdict(parts) {
@@ -148,7 +157,7 @@ export function comparison(event, a, b, words, metric) {
   const lap = lapDelta(a.run, b.run);
 
   /** The finding for the headline. For a run and its run to beat it is the stretch to fix of the brief. */
-  function finding() {
+  const finding = once(() => {
     const { fix } = brief ?? {};
     const parts = fix && event.segments.filter((g) => fix.segment_ids.includes(g.id));
     const stretch = fix ? { start_m: fix.start_m, end_m: fix.end_m, segment_ids: fix.segment_ids, diff_s: total(parts) ?? fix.time_s, parts }
@@ -159,7 +168,7 @@ export function comparison(event, a, b, words, metric) {
       ...stretch, name: words.stretchName(stretch), lost, amount: seconds(stretch.diff_s),
       joint: stretch.segment_ids.length > 1 ? "from" : "in", tag: fix ? "Fix" : lost ? "Lost" : "Gained",
     };
-  }
+  });
 
   function result() {
     if (!lap) return `${a.label} and ${b.label} have no lap times to compare.`;

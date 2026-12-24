@@ -8,12 +8,22 @@ function colorsAt(hour) {
 }
 
 export let ink = colorsAt(0);
+let scheme = "dark";
 
-/** Take the colours of an hour from 0 (evening) to 1 (day). */
-export function setLook(hour) {
-  ink = colorsAt(hour);
-  for (const [name, color] of Object.entries(ink)) document.documentElement.style.setProperty(`--${name}`, color);
-  document.documentElement.style.colorScheme = hour < 0.5 ? "dark" : "light";
+/** Take the colours of an hour from 0 (evening) to 1 (day). The charts use them at once, and writeLook brings them to the page. */
+export function setLook(hour) { ink = colorsAt(hour); scheme = hour < 0.5 ? "dark" : "light"; }
+
+/** Give a value to the style sheet. A value that the node has already is not written, because after a write the browser finds the style of the node and of everything in it again. */
+export function give(node, name, value) { if (node.style.getPropertyValue(name) !== value) node.style.setProperty(name, value); }
+
+/** The colours that glide while the hour changes, with the only parts of the page that use them. The others change once, at the middle, and stand on the whole page. */
+const PARTS = { paintA: ".run.a, #newer", paintB: ".run.b", cone: "#brief" };
+
+/** Write the colours to the page. */
+export function writeLook() {
+  const root = document.documentElement;
+  for (const [name, color] of Object.entries(ink)) for (const node of PARTS[name] ? document.querySelectorAll(PARTS[name]) : [root]) give(node, `--${name}`, color);
+  give(root, "color-scheme", scheme);
 }
 
 /** The colour of lines and grids with a strength from 0 to 1. */

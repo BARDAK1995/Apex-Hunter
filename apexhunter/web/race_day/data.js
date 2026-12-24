@@ -6,13 +6,21 @@ const RAD = Math.PI / 180;
 export const LEAD = { points: 14, before_s: 1.6, after_s: 0.8 };
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+/** The value of a list between its places i and i + 1. */
+const between = (list, i, f) => list[i] + (list[i + 1] - list[i]) * f;
+/** The same on a cubic through the samples, which keeps the path round between them. `t` holds the times of the samples. */
+function curve(list, t, i, f) {
+  const j = i + 1, a = Math.max(0, i - 1), b = Math.min(t.length - 1, j + 1), dt = t[j] - t[i], f2 = f * f, f3 = f2 * f;
+  return (2 * f3 - 3 * f2 + 1) * list[i] + (f3 - 2 * f2 + f) * dt * ((list[j] - list[a]) / (t[j] - t[a]))
+    + (3 * f2 - 2 * f3) * list[j] + (f3 - f2) * dt * ((list[b] - list[i]) / (t[b] - t[i]));
+}
 
 /** The condition under which a run is the best one. The rear camera flags a cone, and the driver has not looked at it yet. */
 export const unlessCones = (run) => (run.open_cones.length ? ", if it hit no cone" : "");
 
 /** The last index i with list[i] <= value, for a rising list. */
 export function floorIndex(list, value) {
-  let [low, high] = [0, list.length - 1];
+  let low = 0, high = list.length - 1;
   if (value <= list[0]) return 0;
   if (value >= list[high]) return high;
   while (high - low > 1) {
@@ -50,32 +58,21 @@ class Track {
 
   /** The state of the car at a run time, written into `out`. Outside the recording the car waits at its first or last sample. */
   at(time, out = {}) {
-    const { t, x, z, replay: r } = this;
+    const { t, replay: r } = this;
     const time_s = clamp(time, this.first, this.last);
     const i = Math.min(floorIndex(t, time_s), t.length - 2);
-    const j = i + 1;
-    const dt = t[j] - t[i];
-    const f = (time_s - t[i]) / dt;
-    // A cubic through the samples keeps the path round between them.
-    const slope = (list, k) => {
-      const [a, b] = [Math.max(0, k - 1), Math.min(t.length - 1, k + 1)];
-      return (list[b] - list[a]) / (t[b] - t[a]);
-    };
-    const [f2, f3] = [f * f, f * f * f];
-    const cubic = (list) => (2 * f3 - 3 * f2 + 1) * list[i] + (f3 - 2 * f2 + f) * dt * slope(list, i)
-      + (3 * f2 - 2 * f3) * list[j] + (f3 - f2) * dt * slope(list, j);
-    const mix = (list) => list[i] + (list[j] - list[i]) * f;
-    out.x = cubic(x);
-    out.z = cubic(z);
-    out.h = mix(this.h);
-    out.roll = mix(r.roll_deg) * RAD;
-    out.pitch = mix(r.pitch_deg) * RAD;
-    out.mps = mix(r.mps);
-    out.lat = mix(r.lat_g);
-    out.lon = mix(r.lon_g);
-    out.throttle = mix(r.throttle_pct);
-    out.brake = r.brake[f < 0.5 ? i : j];
-    out.steer = mix(r.steer_deg);
+    const f = (time_s - t[i]) / (t[i + 1] - t[i]);
+    out.x = curve(this.x, t, i, f);
+    out.z = curve(this.z, t, i, f);
+    out.h = between(this.h, i, f);
+    out.roll = between(r.roll_deg, i, f) * RAD;
+    out.pitch = between(r.pitch_deg, i, f) * RAD;
+    out.mps = between(r.mps, i, f);
+    out.lat = between(r.lat_g, i, f);
+    out.lon = between(r.lon_g, i, f);
+    out.throttle = between(r.throttle_pct, i, f);
+    out.brake = r.brake[f < 0.5 ? i : i + 1];
+    out.steer = between(r.steer_deg, i, f);
     out.over = time > this.last;
     return out;
   }
@@ -98,29 +95,30 @@ class Track {
   }
 
   inGap(time) {
-    return this.replay.gaps.some(([from, to]) => time > from && time < to);
+    for (const gap of this.replay.gaps) if (time > gap[0] && time < gap[1]) return true;
+    return false;
   }
 
   /** The drawn line, with one point per course metre. Every run has the same number of points, so one line can turn into another. */
   #line() {
-    const { points, before_s, after_s } = LEAD;
-    const times = [
-      ...Array.from({ length: points }, (_, i) => -before_s * (1 - i / points)),
-      ...this.timeAtStation,
-      ...Array.from({ length: points }, (_, i) => this.duration + after_s * (i + 1) / points),
-    ];
-    const n = times.length;
-    const line = { n, t: Float32Array.from(times), s: new Float32Array(n), x: new Float32Array(n), z: new Float32Array(n), mps: new Float32Array(n), gap: new Float32Array(n), brake: new Float32Array(n) };
-    const state = {};
-    times.forEach((time, i) => {
-      this.at(time, state);
-      line.x[i] = state.x;
-      line.z[i] = state.z;
-      line.mps[i] = Math.max(3, state.mps);
-      line.brake[i] = state.brake;
+    const { points, before_s, after_s } = LEAD, { stations, timeAtStation } = this;
+    const count = stations.length, n = count + 2 * points, { t, replay: { mps, brake } } = this;
+    const line = { n, t: new Float32Array(n), s: new Float32Array(n), x: new Float32Array(n), z: new Float32Array(n), mps: new Float32Array(n), gap: new Float32Array(n), brake: new Float32Array(n) };
+    let j = 0; // The sample before a point. The times of the points rise, so it only moves on.
+    for (let i = 0; i < n; i++) {
+      const k = i - points, after = k - count + 1; // The place among the metres of the course, and the points after its end.
+      const time = k < 0 ? -before_s * (1 - i / points) : after < 1 ? timeAtStation[k] : this.duration + after_s * after / points;
+      const time_s = clamp(time, this.first, this.last);
+      while (j < t.length - 2 && t[j + 1] <= time_s) j++;
+      const f = (time_s - t[j]) / (t[j + 1] - t[j]);
+      line.t[i] = time;
+      line.s[i] = k < 0 ? -before_s * 12 * (1 - i / points) : after < 1 ? stations[k] : this.length_m + after * after_s * 12 / points;
+      line.x[i] = curve(this.x, t, j, f);
+      line.z[i] = curve(this.z, t, j, f);
+      line.mps[i] = Math.max(3, between(mps, j, f));
+      line.brake[i] = brake[f < 0.5 ? j : j + 1];
       line.gap[i] = this.inGap(time) ? 1 : 0;
-      line.s[i] = i < points ? -before_s * 12 * (1 - i / points) : i < n - points ? this.stations[i - points] : this.length_m + (i - (n - points) + 1) * after_s * 12 / points;
-    });
+    }
     return line;
   }
 }
@@ -153,9 +151,8 @@ export function openEvent(raw, replays) {
   course.at = (s) => {
     const i = Math.min(floorIndex(course.stations, s), course.stations.length - 2);
     const f = clamp((s - course.stations[i]) / (course.stations[i + 1] - course.stations[i]), 0, 1);
-    const [[ax, az], [bx, bz]] = [course.points[i], course.points[i + 1]];
-    const d = Math.hypot(bx - ax, bz - az) || 1;
-    return { x: ax + (bx - ax) * f, z: az + (bz - az) * f, dx: (bx - ax) / d, dz: (bz - az) / d };
+    const p = course.points[i], q = course.points[i + 1], dx = q[0] - p[0], dz = q[1] - p[1], d = Math.hypot(dx, dz) || 1;
+    return { x: p[0] + dx * f, z: p[1] + dz * f, dx: dx / d, dz: dz / d };
   };
   const place = ({ x, y }) => ({ x: x - origin.x, z: origin.y - y });
   const segments = raw.segments.map((g, i) => ({ ...g, number: i + 1 }));

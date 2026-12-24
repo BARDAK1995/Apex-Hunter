@@ -79,6 +79,7 @@ export class Place {
     this.woods.renderOrder = -4;
     this.houses.renderOrder = -3;
     for (const m of [this.woods, this.houses]) { m.frustumCulled = false; this.group.add(m); }
+    this.setFrame({ ax: 1, az: 0, x: 0, z: 0, long: 200, wide: 34 }); // An event brings the true frame. The programs are built before it, and they depend on what a shape consists of.
   }
 
   /** Set the woods and the houses around a course. */

@@ -13,11 +13,13 @@ export class Headline {
   }
 
   /**
-   * Say something. Nothing happens when `key` is the one of the present words. A part of the title is a text, or { value, digits, kind } for an amount in seconds.
-   * `action` is a button { text, run } or null. The answer is true when the words changed.
+   * Say something. Nothing happens when `key` is the one of the present words, so `words` is a function that gives them only when they are needed.
+   * It returns { title, more, action }. A part of the title is a text, or { value, digits, kind } for an amount in seconds. `action` is a button { text, run } or null.
+   * The answer is true when the words changed.
    */
-  say({ key, title = [], more = [], action = null }) {
+  say({ key, words = () => ({}) }) {
     if (key === this.key) return false;
+    const { title = [], more = [], action = null } = words();
     const { root } = this;
     const old = this.key === null || this.calm.matches ? null : root.cloneNode(true);
     this.key = key;
@@ -47,10 +49,12 @@ export class Headline {
 
   #count({ node, value, digits }, key) {
     const start = performance.now();
+    let shown = "";
     const step = (now) => {
       if (this.key !== key) return;
       const f = Math.min(1, (now - start) / COUNT_MS);
-      node.textContent = `${(value * (1 - (1 - f) ** 3)).toFixed(digits)}\xa0s`;
+      const text = `${(value * (1 - (1 - f) ** 3)).toFixed(digits)}\xa0s`;
+      if (text !== shown) node.textContent = shown = text;
       if (f < 1) requestAnimationFrame(step);
     };
     step(start);

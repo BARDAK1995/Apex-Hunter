@@ -163,7 +163,7 @@ void main() {
   // A weak soft light comes from behind the eye and from above. It shows the shape and the colour of the car from every side.
   float soft = pow(max(dot(n, normalize(v + vec3(0.0, .85, 0.0))), 0.0), 1.5) * mix(1.0, .36, uHour);
   vec3 c = base * (1.0 - metal * .55) * (uSunLight * sun + (sky * (.56 + .44 * n.y) + below * (.5 - .5 * n.y) + vec3(.92, .86, .78) * soft) * shade);
-  c += base * around(r, .38) * metal * 1.7 * seen + base * uSunLight * pow(max(dot(r, uSun), 0.0), 14.0) * metal * .8;
+  if (metal > 0.0) c += base * around(r, .38) * metal * 1.7 * seen + base * uSunLight * pow(max(dot(r, uSun), 0.0), 14.0) * metal * .8;
   float mirror = (.045 + .955 * pow(1.0 - facing, 5.0)) * coat;
   c = c * (1.0 - min(mirror, 1.0)) + around(r, rough) * mirror * seen;
   c += uSunLight * pow(max(dot(r, uSun), 0.0), wide) * coat * glint;
@@ -171,13 +171,15 @@ void main() {
   c += light;
 
   // Beside the first car this one is a shell of dark glass. Its edges and its lamps stay bright.
-  float edge = min(1.0, pow(1.0 - facing, 4.5) + .7 * (1.0 - smoothstep(0.0, 3.0 * fwidth(facing) + .02, facing)));
-  vec3 rim = pow(uRim, vec3(2.2));
-  vec3 shell = rim * (edge * 1.35 + .5 * lines) + around(r, .02) * mirror * .35 * edge + light; // Inside it only darkens what is behind it, so that the other paint keeps its colour.
-  float glassy = max(uGlass, vLook.y);
-  float tint = uTint * mix(1.0, .35, smoothstep(.015, .055, px)); // On a small car far away the rim alone shows the shell, so the paint behind it keeps its colour there too.
-  float a = mix(1.0, clamp(tint + (1.0 - tint) * edge + dot(light, vec3(.6)) + .25 * lines, 0.0, 1.0), glassy) * uFade * vLook.x;
-  c = mix(c, shell, glassy);
+  float glassy = max(uGlass, vLook.y), turned = fwidth(facing), a = 1.0;
+  if (glassy > 0.0) {
+    float edge = min(1.0, pow(1.0 - facing, 4.5) + .7 * (1.0 - smoothstep(0.0, 3.0 * turned + .02, facing)));
+    float tint = uTint * mix(1.0, .35, smoothstep(.015, .055, px)); // On a small car far away the rim alone shows the shell, so the paint behind it keeps its colour there too.
+    vec3 rim = pow(uRim, vec3(2.2));
+    c = mix(c, rim * (edge * 1.35 + .5 * lines) + around(r, .02) * mirror * .35 * edge + light, glassy); // Inside it only darkens what is behind it, so that the other paint keeps its colour.
+    a = mix(1.0, clamp(tint + (1.0 - tint) * edge + dot(light, vec3(.6)) + .25 * lines, 0.0, 1.0), glassy);
+  }
+  a *= uFade * vLook.x;
   c = mix(c, uAir, 1.0 - exp(-pow(far / 3600.0, 1.7)));
   float most = max(max(c.r, c.g), max(c.b, 1e-4));
   gl_FragColor = vec4(coded(mix(bent(max(c, 0.0)), max(c, 0.0) * bent(vec3(most)).r / most, .7)) * a, a); // A bright paint keeps its colour.

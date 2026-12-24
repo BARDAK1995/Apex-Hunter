@@ -1,6 +1,23 @@
 /** The sky with its clouds, the far woods, and the few lamps at the edge of the airfield. */
 import * as THREE from "three";
 import { AIR, AIR_GLSL } from "./light.js";
+import { REACH } from "./ground.js";
+
+/**
+ * The lowest row of the dome lies just under the edge of the ground, because the ground covers everything below it. A look that goes down by more than h / far,
+ * with h as the height of the camera, meets the ground in every direction. Where no such ring exists, all points of the row meet straight below and close the dome.
+ */
+const DOME = `
+varying vec3 vDirection;
+void main() {
+  vDirection = position;
+  if (position.y < -.01) {
+    vec3 eye = abs(cameraPosition); float far = max(${REACH}.0 - max(eye.x, max(eye.y, eye.z)), 0.0);
+    vec2 away = normalize(position.xz) * far;
+    vDirection = normalize(vec3(away.x, -1.02 * eye.y - .003 * far, away.y));
+  }
+  gl_Position = (projectionMatrix * vec4(mat3(viewMatrix) * vDirection, 1.0)).xyww;
+}`;
 
 const SKY = `
 varying vec3 vDirection; uniform sampler2D uTile;
@@ -13,7 +30,7 @@ float ring(float around, float n, float seed) {
 }
 void main() {
   vec3 d = normalize(vDirection);
-  float around = atan(d.z, d.x), up = asin(clamp(d.y, -1.0, 1.0)), f = max(fwidth(up), 2e-4), west = towardWest(d);
+  float up = asin(clamp(d.y, -1.0, 1.0)), f = max(fwidth(up), 2e-4), west = towardWest(d);
   vec3 c = skyLight(d, 0.0);
   float glow = max(dot(d, uSun), 0.0);
   c += uSunLight * (pow(glow, 900.0) * 5.0 + pow(glow, 24.0) * .10);
@@ -25,19 +42,20 @@ void main() {
     float cloud = smoothstep(mix(.52, .60, uHour), mix(.78, .84, uHour), veil) * smoothstep(.010, .06, d.y) * (1.0 - smoothstep(.35, .8, d.y));
     c = mix(c, uCloud * mix(.8, 1.1, west), cloud * mix(.70, .62, uHour));
   }
-  // Far woods in the haze. The near ones are real and stand around the clearing.
-  float top = .0045 + .0040 * ring(around, 29.0, 3.0) + .0022 * ring(around, 171.0, 5.0) + .0009 * ring(around, 811.0, 7.0);
-  c = mix(c, mix(uTree * .3, mix(uAir, uLow, .5), mix(.30, .86, uHour)), clamp(.5 + (top - up) / f, 0.0, 1.0));
+  // Far woods in the haze, up to .0116 above the horizon. The near ones are real and stand around the clearing.
+  if (up < .0116 + f) {
+    float around = atan(d.z, d.x), top = .0045 + .0040 * ring(around, 29.0, 3.0) + .0022 * ring(around, 171.0, 5.0) + .0009 * ring(around, 811.0, 7.0);
+    c = mix(c, mix(uTree * .3, mix(uAir, uLow, .5), mix(.30, .86, uHour)), clamp(.5 + (top - up) / f, 0.0, 1.0));
+  }
   gl_FragColor = vec4(shaken(picture(c)), 1.0);
 }`;
 
 export class Sky {
   constructor(tile, shared) {
     this.uniforms = { ...AIR, uTile: tile };
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 24), new THREE.ShaderMaterial({
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 13, 0, Math.PI * 2, 0, Math.PI * 13 / 24), new THREE.ShaderMaterial({
       uniforms: this.uniforms, side: THREE.BackSide, depthTest: false, depthWrite: false,
-      vertexShader: "varying vec3 vDirection; void main(){ vDirection = position; gl_Position = (projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0)).xyww; }",
-      fragmentShader: SKY,
+      vertexShader: DOME, fragmentShader: SKY,
     }));
     dome.frustumCulled = false;
     dome.renderOrder = -10;

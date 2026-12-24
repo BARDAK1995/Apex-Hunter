@@ -19,39 +19,37 @@ function axes(az, el) {
  * It also returns how well the points fill the two directions and how deep each point lies.
  */
 export function framed(points, az, el, fov, aspect, free, margin = 0.9) {
-  const tan = Math.tan(fov * RAD / 2);
-  const [wide, high] = [tan * aspect * free.w * margin, tan * free.h * margin];
-  const { back, right, up } = axes(az, el);
-  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  const target = [0, 1, 2].map((k) => points.reduce((sum, p) => sum + p[k], 0) / points.length);
-  let dist = 900;
-  let fill = [1, 1];
+  const tan = Math.tan(fov * RAD / 2), wide = tan * aspect * free.w * margin, high = tan * free.h * margin;
+  const { back: [bx, by, bz], right: [rx, , rz], up: [ux, uy, uz] } = axes(az, el);
+  const [sin, cos, steep] = [Math.sin(az), Math.cos(az), Math.max(0.2, Math.sin(el))];
+  let x = 0, y = 0, z = 0; // The target. It begins in the middle of the points.
+  for (const p of points) { x += p[0]; y += p[1]; z += p[2]; }
+  x /= points.length; y /= points.length; z /= points.length;
+  let dist = 900, width = 0, height = 0;
   for (let step = 0; step < 26; step++) {
-    let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity];
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (const p of points) {
-      const q = [p[0] - target[0], p[1] - target[1], p[2] - target[2]];
-      const deep = Math.max(dist * 0.05, dist - dot(q, back));
-      const [x, y] = [dot(q, right) / deep / wide, dot(q, up) / deep / high];
-      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      const dx = p[0] - x, dy = p[1] - y, dz = p[2] - z;
+      const deep = Math.max(dist * 0.05, dist - (dx * bx + dy * by + dz * bz));
+      const px = (dx * rx + dz * rz) / deep / wide, py = (dx * ux + dy * uy + dz * uz) / deep / high;
+      if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
     }
-    const [mx, my] = [(x0 + x1) / 2 * wide * dist, (y0 + y1) / 2 * high * dist / Math.max(0.2, Math.sin(el))];
+    const mx = (x0 + x1) / 2 * wide * dist, my = (y0 + y1) / 2 * high * dist / steep;
     // The target stays on the ground, so an upward step goes along the ground.
-    target[0] += right[0] * mx - Math.sin(az) * my;
-    target[2] += right[2] * mx - Math.cos(az) * my;
-    const size = Math.max((x1 - x0) / 2, (y1 - y0) / 2);
-    fill = [(x1 - x0) / 2 / size, (y1 - y0) / 2 / size];
-    dist *= clamp(size, 0.4, 2) ** (step < 12 ? 1 : 0.6); // The last steps are smaller, because a near camera would swing around the answer.
+    x += rx * mx - sin * my;
+    z += rz * mx - cos * my;
+    width = (x1 - x0) / 2; height = (y1 - y0) / 2;
+    dist *= clamp(Math.max(width, height), 0.4, 2) ** (step < 12 ? 1 : 0.6); // The last steps are smaller, because a near camera would swing around the answer.
   }
-  return { x: target[0], y: target[1], z: target[2], az, el, dist, fov, sx: free.x, sy: free.y, fill };
+  const size = Math.max(width, height);
+  return { x, y, z, az, el, dist, fov, sx: free.x, sy: free.y, fill: [width / size, height / size] };
 }
 
-/** Where a point of the scene appears in a pose, from -1 to 1 in both directions. */
-export function projected({ x, y, z, az, el, dist, fov, sx, sy }, p, aspect) {
-  const { back, right, up } = axes(az, el);
-  const q = [p[0] - x, p[1] - y, p[2] - z];
-  const dot = (a) => a[0] * q[0] + a[1] * q[1] + a[2] * q[2];
-  const deep = Math.max(0.1, dist - dot(back)) * Math.tan(fov * RAD / 2);
-  return [dot(right) / deep / aspect + sx, dot(up) / deep + sy];
+/** A function that tells where a point of the scene appears in a pose, from -1 to 1 in both directions. */
+export function projection({ x, y, z, az, el, dist, fov, sx, sy }, aspect) {
+  const { back, right, up } = axes(az, el), tan = Math.tan(fov * RAD / 2);
+  const dot = (a, p) => a[0] * (p[0] - x) + a[1] * (p[1] - y) + a[2] * (p[2] - z);
+  return (p) => { const deep = Math.max(0.1, dist - dot(back, p)) * tan; return [dot(right, p) / deep / aspect + sx, dot(up, p) / deep + sy]; };
 }
 
 export class Rig {
@@ -253,25 +251,22 @@ export function waysideOf({ course, segments }) {
   }).filter((w, i, all) => !i || w.s - all[i - 1].s > 24);
   const count = Math.floor(course.length_m) + 1;
   const raw = Array.from({ length: count }, (_, s) => {
-    const a = waits.findLast((w) => w.s <= s) ?? waits[0];
-    const b = waits[waits.indexOf(a) + 1] ?? a;
+    const at = Math.max(0, waits.findLastIndex((w) => w.s <= s)), a = waits[at], b = waits[at + 1] ?? a;
     const u = b === a || s < a.s ? 0 : clamp(((s - a.s) / (b.s - a.s) - 0.1) / 0.62, 0, 1);
     const go = u * u * (3 - 2 * u);
     const place = course.at(mix(a.s, b.s, go));
-    const out = [0, 1].map((k) => mix(a.out[k], b.out[k], go));
-    const size = Math.hypot(...out) || 1;
-    return [place.x + out[0] / size * APART_M, 2.5 + 13.6 * go * (1 - go), place.z + out[1] / size * APART_M];
+    const x = mix(a.out[0], b.out[0], go), z = mix(a.out[1], b.out[1], go), size = Math.hypot(x, z) || 1;
+    return [place.x + x / size * APART_M, 2.5 + 13.6 * go * (1 - go), place.z + z / size * APART_M];
   });
   // The mean over some metres takes away every corner of the way.
+  const weights = Array.from({ length: 29 }, (_, k) => Math.exp(-((k - 14) ** 2) / 70)), all = weights.reduce((sum, w) => sum + w, 0);
   return raw.map((_, i) => {
-    const sum = [0, 0, 0];
-    let weight = 0;
-    for (let k = -14; k <= 14; k++) {
-      const w = Math.exp(-k * k / 70);
-      weight += w;
-      raw[clamp(i + k, 0, count - 1)].forEach((v, j) => { sum[j] += v * w; });
+    let x = 0, y = 0, z = 0;
+    for (let k = 0; k < weights.length; k++) {
+      const p = raw[clamp(i + k - 14, 0, count - 1)], w = weights[k];
+      x += p[0] * w; y += p[1] * w; z += p[2] * w;
     }
-    return sum.map((v) => v / weight);
+    return [x / all, y / all, z / all];
   });
 }
 

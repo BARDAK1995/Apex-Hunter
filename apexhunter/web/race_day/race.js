@@ -86,15 +86,15 @@ export class Race {
     return this.a.timeAt(s) - this.a.timeAt(this.stretch.start_m);
   }
 
-  #share() {
-    return ease(Math.min(...this.slots.map((s) => s.share)));
-  }
-
-  /** The gap along the course as it is drawn now. During a change of runs it lies between the old and the new one. */
+  /** The gap along the course as it is drawn now. During a change of runs it lies between the old and the new one. It is the same list for as long as nothing changes. */
   gapShown() {
-    const f = this.#share();
-    if (f === 1 || !this.gapBefore) return this.gap;
-    return this.gap.map((v, i) => mix(this.gapBefore[i], v, f));
+    const share = Math.min(this.slots[0].share, this.slots[1].share), { gap, gapBefore, mixed } = this;
+    if (share === 1 || !gapBefore) return gap;
+    if (mixed?.share !== share || mixed.gap !== gap || mixed.gapBefore !== gapBefore) {
+      const f = ease(share);
+      this.mixed = { share, gap, gapBefore, list: gap.map((v, i) => mix(gapBefore[i], v, f)) };
+    }
+    return this.mixed.list;
   }
 
   gapAt(s, gap = this.gap) {

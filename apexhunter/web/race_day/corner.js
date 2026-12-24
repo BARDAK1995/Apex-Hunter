@@ -1,5 +1,5 @@
 /** One corner as a picture. It finds the place for the camera, draws the marks on the road, and gives the facts of both runs. */
-import { framed, longAxis, projected } from "./camera.js";
+import { framed, longAxis, projection } from "./camera.js";
 import { distanceIn, speedIn } from "../js/measure.js";
 import { LIGHT } from "./ink.js";
 
@@ -68,13 +68,18 @@ export function* composing(event, { start_m, end_m }, aspect, free, covered, hom
     const nearer = ((entry[0] - exit[0]) * back[0] + (entry[2] - exit[2]) * back[1]) / Math.max(12, Math.hypot(entry[0] - exit[0], entry[2] - exit[2]));
     const turned = Math.abs(((a * RAD - home) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI) / Math.PI;
     for (const e of [17, 24, 32, 42]) {
-      const pose = framed(points, a * RAD, e * RAD, fov, aspect, free, 0.8);
-      const at = points.map((p) => projected(pose, p, aspect));
-      const hidden = path.filter((_, i) => covered(...at[i])).length / path.length;
-      const outside = at.filter(([x, y]) => Math.abs(x - free.x) > free.w * 0.97 || Math.abs(y - free.y) > free.h * 0.97).length / at.length;
-      const deep = path.map((p) => pose.dist - ((p[0] - pose.x) * back[0] + (p[2] - pose.z) * back[1]) * Math.cos(e * RAD));
-      const squeezed = Math.max(0, Math.max(...deep) / Math.max(1, Math.min(...deep)) - 1.8);
-      const score = -hidden * 3 - outside * 3 + 84 / pose.dist + Math.min(...pose.fill) * 0.7 + nearer * 0.22 - (e - 17) * 0.008 - squeezed * 0.25 - turned * 0.45;
+      const pose = framed(points, a * RAD, e * RAD, fov, aspect, free, 0.8), project = projection(pose, aspect), flat = Math.cos(e * RAD);
+      let hidden = 0, outside = 0, near = Infinity, far = -Infinity;
+      points.forEach((p, i) => {
+        const [x, y] = project(p);
+        if (Math.abs(x - free.x) > free.w * 0.97 || Math.abs(y - free.y) > free.h * 0.97) outside++;
+        if (i >= path.length) return;
+        if (covered(x, y)) hidden++;
+        const deep = pose.dist - ((p[0] - pose.x) * back[0] + (p[2] - pose.z) * back[1]) * flat;
+        near = Math.min(near, deep); far = Math.max(far, deep);
+      });
+      const squeezed = Math.max(0, far / Math.max(1, near) - 1.8);
+      const score = -hidden / path.length * 3 - outside / points.length * 3 + 84 / pose.dist + Math.min(...pose.fill) * 0.7 + nearer * 0.22 - (e - 17) * 0.008 - squeezed * 0.25 - turned * 0.45;
       if (!best || score > best.score) best = { ...pose, score };
     }
     yield; // A slow phone does the rest in the next idle moment.

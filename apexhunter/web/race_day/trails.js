@@ -14,13 +14,14 @@ const layered = { transparent: true, depthWrite: false, side: THREE.DoubleSide, 
 /**
  * A ribbon on the road. It is as wide as paint of its width looks from here, but never thinner than some pixels. All widths are halves.
  * apart.x is the way to the line of the other run (to the right is positive) and apart.y tells on which side it lies. Where the two lines would cover each other, each one moves aside.
+ * seen tells what is drawn across it. That is how many times wider than the core its middle is, how wide its rim is in pixels, and how strong its halo is at most.
  */
 const RIBBON = `
-uniform vec2 uPixels; uniform float uScale;
+uniform vec2 uPixels; uniform float uScale, uNight;
 uniform float uCore, uCorePx, uHalo, uHaloPx, uMostPx;
-varying float lateral; varying float unit; varying float corePx; varying float haloPx; varying float near;
+varying float lateral; varying float unit; varying float corePx; varying float haloPx; varying float near; varying float reach;
 vec3 edge; // This edge of the ribbon as the camera sees it.
-vec4 ribbon(vec3 at, vec3 along, float side, vec2 apart, float betweenPx) {
+vec4 ribbon(vec3 at, vec3 along, float side, vec2 apart, float betweenPx, vec3 seen) {
   vec4 e = viewMatrix * vec4(at, 1.0);
   vec3 t = mat3(viewMatrix) * along;
   vec3 right = normalize(cross(normalize(e.xyz), t) + vec3(1e-6, 0.0, 0.0));
@@ -30,6 +31,9 @@ vec4 ribbon(vec3 at, vec3 along, float side, vec2 apart, float betweenPx) {
   haloPx = min(max(uHalo / unit, uHaloPx), uMostPx);
   near = smoothstep(3.0, 9.0, -e.z); // A line that passes under the camera fades out.
   float aside = apart.y * max(0.0, 2.0 * corePx + betweenPx - abs(apart.x) * flat_ / unit) * .5;
+  // Nothing can be seen beyond the reach. By day it ends with the rim of the paint. In the evening it ends where the halo gives less than half of one of the 255 steps of the picture.
+  float c = corePx * seen.x, least = .4 / 255.0;
+  reach = max(max(c * 1.25 + .15, c + seen.y + .5 / uScale), uNight > 0.0 ? haloPx * (1.0 - pow(least / max(seen.z, least), 1.0 / 2.6)) : 0.0);
   lateral = side * (haloPx + 1.0);
   e.xyz += right * (lateral - aside) * unit;
   edge = e.xyz;
@@ -37,72 +41,81 @@ vec4 ribbon(vec3 at, vec3 along, float side, vec2 apart, float betweenPx) {
   return projectionMatrix * e;
 }
 /** A ribbon that lies on the road. It has the depth of the road in every pixel, so tyres and cones stand on it. */
-vec4 lying(vec3 at, vec3 along, float side, vec2 apart, float betweenPx) {
-  vec4 p = ribbon(at, along, side, apart, betweenPx);
+vec4 lying(vec3 at, vec3 along, float side, vec2 apart, float betweenPx, vec3 seen) {
+  vec4 p = ribbon(at, along, side, apart, betweenPx, seen);
   p.z = min(projectionMatrix[2][2] * edge.z - projectionMatrix[3][2] * dot(viewMatrix[1].xyz, edge) / max(cameraPosition.y, .1), p.w * .99999);
   return p;
 }`;
 
 const ACROSS = `
 uniform float uNight, uScale;
-varying float lateral; varying float unit; varying float corePx; varying float haloPx; varying float near;
-/** The ribbon across its width, as (light in the middle, halo, paint, the rim around the paint). wide makes the middle wider. */
+varying float lateral; varying float unit; varying float corePx; varying float haloPx; varying float near; varying float reach;
+/** The ribbon across its width, as (light in the middle, halo, paint, the rim around the paint). wide makes the middle wider. A pixel beyond the reach needs no more work. */
 vec4 across(float wide, float rimPx) {
   float d = abs(lateral / unit), c = corePx * wide, aa = 1.0 / uScale;
+  if (d > reach) discard;
   float paint = clamp((c - d) / aa + .5, 0.0, 1.0), all = clamp((c + rimPx - d) / aa + .5, 0.0, 1.0);
   return vec4(1.0 - smoothstep(c * .6, c * 1.25 + .15, d), pow(max(0.0, 1.0 - d / haloPx), 2.6), paint, all - paint) * near;
 }
 /** Dots for a place where nothing was recorded. */
 float dotted(float s, float dash) { float f = max(fwidth(s / dash), .001); return clamp((.27 - abs(fract(s / dash) - .5)) / f + .5, 0.0, 1.0); }`;
 
-function tangents(x, z, out) {
+/** The direction of a line at every point, as two numbers. */
+function tangents(x, z, out = new Float32Array(x.length * 2)) {
   const n = x.length;
   for (let i = 0; i < n; i++) {
-    const [a, b] = [Math.max(0, i - 1), Math.min(n - 1, i + 1)];
-    const [dx, dz] = [x[b] - x[a], z[b] - z[a]];
-    const d = Math.hypot(dx, dz) || 1;
+    const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1), dx = x[b] - x[a], dz = z[b] - z[a], d = Math.sqrt(dx * dx + dz * dz) || 1;
     out[i * 2] = dx / d;
     out[i * 2 + 1] = dz / d;
   }
+  return out;
 }
 
-function stripIndex(n, start = 0, list = []) {
-  for (let i = 0; i < n - 1; i++) {
-    const k = start + i * 2;
-    list.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+/** The triangles of some strips in the order in which they are drawn. A strip is [its first corner, its number of points], and each point has two corners. */
+function stripIndex(...strips) {
+  const corners = Math.max(...strips.map(([first, n]) => first + n * 2));
+  const list = new (corners > 65535 ? Uint32Array : Uint16Array)(strips.reduce((sum, [, n]) => sum + (n - 1) * 6, 0));
+  let at = 0;
+  for (const [first, n] of strips) {
+    for (let i = 0, k = first; i < n - 1; i++, k += 2, at += 6) {
+      list[at] = k; list[at + 1] = k + 1; list[at + 2] = k + 2;
+      list[at + 3] = k + 1; list[at + 4] = k + 3; list[at + 5] = k + 2;
+    }
   }
-  return list;
+  return new THREE.BufferAttribute(list, 1);
 }
 
 /** Geometry with room for a number of points. */
-function roomFor(count, attributes, index) {
+function roomFor(count, attributes, index, usage = THREE.DynamicDrawUsage) {
   const g = new THREE.BufferGeometry();
-  for (const [name, size] of attributes) g.setAttribute(name, new THREE.BufferAttribute(new Float32Array(count * size), size).setUsage(THREE.DynamicDrawUsage));
+  for (const [name, size] of attributes) g.setAttribute(name, new THREE.BufferAttribute(new Float32Array(count * size), size).setUsage(usage));
   if (index) g.setIndex(index);
   return g;
 }
 /** The mean over some points on both sides. Used twice, it turns a sudden change into a soft one. */
 function calm(list, reach) {
   const n = list.length, out = new Float32Array(n);
-  const at = (i) => list[Math.min(n - 1, Math.max(0, i))];
   let sum = 0;
-  for (let i = -reach; i <= reach; i++) sum += at(i);
-  for (let i = 0; i < n; i++) { out[i] = sum / (2 * reach + 1); sum += at(i + reach + 1) - at(i - reach); }
+  for (let i = -reach; i <= reach; i++) sum += list[Math.min(n - 1, Math.max(0, i))];
+  for (let i = 0; i < n; i++) { out[i] = sum / (2 * reach + 1); sum += list[Math.min(n - 1, i + reach + 1)] - list[Math.max(0, i - reach)]; }
   return out;
 }
 
 /** The side to which a leaning sheet falls at every point, and how it turns on each metre, as four numbers. It turns more slowly than the car, so the upper edge has no knots in a tight bend. */
 function sidesOf(way) {
   const n = way.length / 2, out = new Float32Array(n * 4);
-  const [x, z] = [1, 0].map((axis) => calm(calm(Float32Array.from({ length: n }, (_, i) => way[i * 2 + axis] * (axis ? 1 : -1)), 16), 16));
-  for (let i = 0; i < n; i++) { const l = Math.hypot(x[i], z[i]) || 1; x[i] /= l; z[i] /= l; }
-  for (let i = 0; i < n; i++) {
+  let x = new Float32Array(n), z = new Float32Array(n);
+  for (let i = 0; i < n; i++) { x[i] = way[i * 2 + 1]; z[i] = -way[i * 2]; }
+  x = calm(calm(x, 16), 16);
+  z = calm(calm(z, 16), 16);
+  for (let i = 0; i < n; i++) { const l = Math.sqrt(x[i] * x[i] + z[i] * z[i]) || 1; x[i] /= l; z[i] /= l; }
+  for (let i = 0, k = 0; i < n; i++, k += 4) {
     const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
-    out.set([x[i], z[i], (x[b] - x[a]) / 2, (z[b] - z[a]) / 2], i * 4);
+    out[k] = x[i]; out[k + 1] = z[i]; out[k + 2] = (x[b] - x[a]) / 2; out[k + 3] = (z[b] - z[a]) / 2;
   }
   return out;
 }
-const changed = (g, names = Object.keys(g.attributes)) => { for (const name of names) g.attributes[name].needsUpdate = true; };
+const changed = (g) => { for (const attribute of Object.values(g.attributes)) attribute.needsUpdate = true; };
 const between = (list, i, f) => list[i] + (list[i + 1] - list[i]) * f;
 const drawing = (geometry, material, order) => Object.assign(new THREE.Mesh(geometry, material), { frustumCulled: false, renderOrder: order });
 
@@ -110,14 +123,14 @@ const FINER = 4; // The drawn steps from one recorded point to the next, so that
 const PIECE = 200, EARLY = 40; // The drawn steps of a piece, which is about 50 m long. The first line begins each piece earlier, so the second line never covers its end.
 /** Room for one line of `n` points or for two. Two lines are drawn piece by piece in turn, so a later part of the course lies with both colours over an earlier part. In each piece the first line lies over the second one. */
 function lineRoom(n, lines) {
-  const last = (n - 1) * FINER, steps = last + 1, index = [];
+  const last = (n - 1) * FINER, steps = last + 1, strips = [];
   for (let from = 0; from < last; from += PIECE) {
     for (let line = lines - 1; line >= 0; line--) {
       const early = line ? 0 : EARLY, first = from && from - early, end = from + PIECE < last ? from + PIECE - early : last;
-      stripIndex(end - first + 1, (line * steps + first) * 2, index);
+      strips.push([(line * steps + first) * 2, end - first + 1]);
     }
   }
-  const g = roomFor(steps * 2 * lines, [["position", 3], ["along", 2], ["side", 1], ["fact", 4], ["apart", 2], ["run", 1]], index);
+  const g = roomFor(steps * 2 * lines, [["position", 3], ["along", 2], ["side", 1], ["fact", 4], ["apart", 2], ["run", 1]], stripIndex(...strips));
   g.attributes.side.array.forEach((_, i, all) => { all[i] = i % 2 ? 1 : -1; });
   g.attributes.run.array.fill(1, steps * 2);
   return g;
@@ -130,6 +143,7 @@ export class Trail {
   /** `color` is LIGHT.a or LIGHT.b of ink.js. */
   constructor(view, color) {
     this.color = color;
+    this.holds = {}; // The line that is drawn now, as { shape, a, b, share }.
     this.uniforms = {
       ...view,
       uCore: { value: 0.11 }, uCorePx: { value: 1.7 }, uHalo: { value: 1.3 }, uHaloPx: { value: 11 }, uMostPx: { value: 30 },
@@ -141,18 +155,19 @@ export class Trail {
       uniforms: this.uniforms, ...layered,
       vertexShader: `
         attribute vec2 along; attribute float side; attribute vec4 fact; attribute vec2 apart; attribute float run;
-        varying vec4 f; varying vec2 other; varying vec2 road; varying float pace; varying float second; ${RIBBON}
+        varying vec4 f; varying vec2 other; varying vec2 road; varying float pace; varying float second; uniform float uPulse; ${RIBBON}
         void main() {
           vec3 e = (viewMatrix * vec4(position, 1.0)).xyz, t = mat3(viewMatrix) * vec3(along.x, 0.0, along.y);
           float metre = length(t.xy * -e.z + e.xy * t.z) / max(e.z * e.z, 1.0) * projectionMatrix[1][1] * uPixels.y * .5 / uScale; // The pixels of a metre along the line.
           pace = 10.0 / (max(fact.z, 1.0) * max(metre, 1e-3)); // The tenths of a second that pass on a pixel.
           f = fact; other = apart; second = run; road = position.xz + vec2(-along.y, along.x) * side * .2;
-          gl_Position = lying(position, vec3(along.x, 0.0, along.y), side, apart, 1.8);
+          gl_Position = lying(position, vec3(along.x, 0.0, along.y), side, apart, 1.8, vec3(uPulse > 0.0 ? vec2(1.75, 1.7) : vec2(1.0, 1.1), .22)); // The pearls are wider than the line.
         }`,
       fragmentShader: `
         varying vec4 f; varying vec2 other; varying vec2 road; varying float pace; varying float second; ${ACROSS}
         uniform sampler2D uTile; uniform vec3 uColor, uEdge, uColorB, uEdgeB; uniform float uNow, uNowB, uFrom, uTo, uAhead, uOutside, uPulse, uPulseStart, uPulseStartB, uDash, uPower;
         void main() {
+          vec4 g = across(1.0, 1.1);
           bool two = second > .5; vec3 color = two ? uColorB : uColor, rim = two ? uEdgeB : uEdge;
           float time = f.x, s = f.y, since = (two ? uNowB : uNow) - time;
           float expose = clamp(sqrt(17.0 / f.z), .72, 1.5); // A slow car leaves more light on each metre, as in a real long exposure.
@@ -165,7 +180,6 @@ export class Trail {
           float way = length(vec2(abs(fract(beat + .5) - .5) / pace, lateral / unit)), size = corePx * mix(1.75, 1.3, close) + .6;
           vec2 pearl = clamp((vec2(size, size + 1.1) - way) * uScale + .5, 0.0, 1.0) * uPulse * inside * (1.0 - smoothstep(.065, .115, pace));
           float bead = pearl.x;
-          vec4 g = across(1.0, 1.1);
           g.w = max(g.z + g.w, pearl.y * near); g.z = max(g.z, bead * near); g.w -= g.z; g.x = max(g.x, bead * near);
           // Beside the other line the halo leaves, and the seam between the two lines is darker, so that both colours stay clean.
           float inner = close * smoothstep(-corePx, corePx, lateral / unit * sign(other.y));
@@ -177,8 +191,11 @@ export class Trail {
           vec3 c = heart * g.x * (.94 + .4 * hot + .3 * bead) * power * mix(1.0, expose, .5) + color * (g.y * .12 + g.y * g.y * g.y * (.22 + .55 * hot)) * power * expose;
           c /= max(1.0, max(c.r, max(c.g, c.b))); // The brightest light keeps its colour.
           vec4 light = vec4(c, min(.96, max(g.x * .94, seam * .6) * there + g.y * power * .22)); // The line hides what lies under it, also where it is weak.
-          vec4 paint = vec4(color * g.z + rim * g.w, g.z + g.w) * there * (since > 0.0 ? 1.0 : min(1.0, .3 + uAhead * .75));
-          paint.rgb *= mix(1.0, .66 + .62 * texture2D(uTile, road / 2.3).r, smoothstep(.05, .012, unit)); // The stones of the road show through the paint.
+          vec4 paint = vec4(0.0);
+          if (uNight < 1.0) { // The evening has no paint.
+            paint = vec4(color * g.z + rim * g.w, g.z + g.w) * there * (since > 0.0 ? 1.0 : min(1.0, .3 + uAhead * .75));
+            paint.rgb *= mix(1.0, .66 + .62 * texture2D(uTile, road / 2.3).r, smoothstep(.05, .012, unit)); // The stones of the road show through the paint.
+          }
           gl_FragColor = mix(paint, light, uNight) * uPower;
         }`,
     }), 5);
@@ -200,48 +217,59 @@ export class Trail {
     this.first = first;
   }
 
-  /** Go along the drawn line. Each step lies the part f of the way from the recorded point i to the next one, and k is its first corner. */
-  #each(draw) {
-    for (let step = 0; step <= (this.n - 1) * FINER; step++) {
-      const i = Math.min(this.n - 2, Math.floor(step / FINER));
-      draw(this.first + step * 2, i, step / FINER - i);
-    }
-  }
+  /** Whether it is the line of one run, and not on its way from one to another. */
+  get still() { return this.holds.a === this.holds.b; }
 
   /** Draw the line between two runs. A `share` of 0 is the first one and 1 is the second one. */
   set(a, b, share) {
-    const n = a.n;
+    const { n } = a, { holds } = this;
     this.#reserve(n);
-    const { x, z, t, mps, hole, way } = this;
-    const { position, fact, along } = this.shape.attributes;
-    const mix = (p, q) => p + (q - p) * share;
+    const { shape, x, z, t, mps, hole, way } = this;
+    if (holds.shape === shape && holds.a === a && holds.b === b && holds.share === share) return; // The other run changes, and this one stays.
+    this.holds = { shape, a, b, share };
+    const { gap } = share < 0.5 ? a : b;
     for (let i = 0; i < n; i++) {
-      x[i] = mix(a.x[i], b.x[i]);
-      z[i] = mix(a.z[i], b.z[i]);
-      t[i] = mix(a.t[i], b.t[i]);
-      mps[i] = mix(a.mps[i], b.mps[i]);
-      hole[i] = (share < 0.5 ? a : b).gap[i];
+      x[i] = a.x[i] + (b.x[i] - a.x[i]) * share;
+      z[i] = a.z[i] + (b.z[i] - a.z[i]) * share;
+      t[i] = a.t[i] + (b.t[i] - a.t[i]) * share;
+      mps[i] = a.mps[i] + (b.mps[i] - a.mps[i]) * share;
+      hole[i] = gap[i];
     }
     tangents(x, z, way);
-    this.#each((k, i, f) => {
-      // A smooth curve that passes every recorded point in the direction of the line there.
-      const g = 1 - f, p = i * 2, q = p + 2, dx = x[i + 1] - x[i], dz = z[i + 1] - z[i], d = Math.sqrt(dx * dx + dz * dz);
-      const on = f * f * (3 - 2 * f), out = f * g * g * d, into = -f * f * g * d;
-      const turn = 6 * f * g, first = g * (1 - 3 * f) * d, last = f * (3 * f - 2) * d;
-      const wx = turn * dx + first * way[p] + last * way[q], wz = turn * dz + first * way[p + 1] + last * way[q + 1], l = Math.sqrt(wx * wx + wz * wz) || 1;
-      for (let e = k; e < k + 2; e++) {
-        position.setXYZ(e, x[i] + dx * on + out * way[p] + into * way[q], 0, z[i] + dz * on + out * way[p + 1] + into * way[q + 1]);
-        along.setXY(e, wx / l, wz / l);
-        fact.setXYZW(e, between(t, i, f), between(a.s, i, f), between(mps, i, f), between(hole, i, f));
+    const { position: { array: at }, along: { array: ways }, fact: { array: facts } } = shape.attributes;
+    for (let i = 0, k = this.first; i < n - 1; i++) {
+      const p = i * 2, q = p + 2, dx = x[i + 1] - x[i], dz = z[i + 1] - z[i], d = Math.sqrt(dx * dx + dz * dz);
+      for (let step = 0, steps = i < n - 2 ? FINER : FINER + 1; step < steps; step++, k += 2) {
+        // A smooth curve that passes every recorded point in the direction of the line there.
+        const f = step / FINER, g = 1 - f, on = f * f * (3 - 2 * f), out = f * g * g * d, into = -f * f * g * d;
+        const turn = 6 * f * g, first = g * (1 - 3 * f) * d, last = f * (3 * f - 2) * d;
+        const wx = turn * dx + first * way[p] + last * way[q], wz = turn * dz + first * way[p + 1] + last * way[q + 1], l = Math.sqrt(wx * wx + wz * wz) || 1;
+        at[k * 3] = at[k * 3 + 3] = x[i] + dx * on + out * way[p] + into * way[q];
+        at[k * 3 + 2] = at[k * 3 + 5] = z[i] + dz * on + out * way[p + 1] + into * way[q + 1];
+        ways[k * 2] = ways[k * 2 + 2] = wx / l;
+        ways[k * 2 + 1] = ways[k * 2 + 3] = wz / l;
+        facts[k * 4] = facts[k * 4 + 4] = between(t, i, f);
+        facts[k * 4 + 1] = facts[k * 4 + 5] = between(a.s, i, f);
+        facts[k * 4 + 2] = facts[k * 4 + 6] = between(mps, i, f);
+        facts[k * 4 + 3] = facts[k * 4 + 7] = between(hole, i, f);
       }
-    });
-    changed(this.shape, ["position", "fact", "along"]);
+    }
+    for (const name of ["position", "fact", "along"]) {
+      const attribute = shape.attributes[name], { itemSize } = attribute;
+      attribute.addUpdateRange(this.first * itemSize, ((n - 1) * FINER + 1) * 2 * itemSize); // The other line of the drawing may have stayed.
+      attribute.needsUpdate = true;
+    }
   }
 
   /** Tell the line where the other line lies, as metres to the right and the side from -1 to 1 at every recorded point. */
   beside(away, side) {
-    const { apart } = this.shape.attributes;
-    this.#each((k, i, f) => { for (let e = k; e < k + 2; e++) apart.setXY(e, between(away, i, f), between(side, i, f)); });
+    const { n } = this, { apart } = this.shape.attributes, { array } = apart;
+    for (let i = 0, k = this.first * 2; i < n - 1; i++) {
+      for (let step = 0, steps = i < n - 2 ? FINER : FINER + 1; step < steps; step++, k += 4) {
+        array[k] = array[k + 2] = between(away, i, step / FINER);
+        array[k + 1] = array[k + 3] = between(side, i, step / FINER);
+      }
+    }
     apart.needsUpdate = true;
   }
 }
@@ -273,7 +301,7 @@ export function part(a, b) {
 export function pair(a, b) {
   if (a.shape !== b.shape) join(a, b);
   const n = a.n;
-  const [way, side] = [new Float32Array(n), new Float32Array(n)];
+  const way = new Float32Array(n), side = new Float32Array(n);
   let now = 0;
   for (let i = 0; i < n; i++) {
     way[i] = (b.x[i] - a.x[i]) * -a.way[i * 2 + 1] + (b.z[i] - a.z[i]) * a.way[i * 2];
@@ -296,17 +324,18 @@ export class Embers {
     this.mesh = drawing(new THREE.BufferGeometry(), new THREE.ShaderMaterial({
       uniforms: this.uniforms, ...layered,
       vertexShader: `
-        attribute vec2 along; attribute float side; attribute vec4 fact; varying float s; varying float h; varying float a; varying float time;
-        uniform float uWake[${MAX_RUNS}]; ${RIBBON}
+        attribute vec2 along; attribute float side; attribute vec4 fact; varying float s; varying float h; varying float a; varying float time; varying float wide;
+        uniform float uWake[${MAX_RUNS}], uHot; ${RIBBON}
         void main() {
           a = uWake[int(fact.y + .5)]; s = fact.x; h = fact.z; time = fact.w;
-          gl_Position = lying(position, vec3(along.x, 0.0, along.y), side, vec2(0.0), 0.0);
+          wide = 1.0 + smoothstep(.3, .5, a) * .30 + smoothstep(.6, 1.0, a) * .9;
+          gl_Position = lying(position, vec3(along.x, 0.0, along.y), side, vec2(0.0), 0.0, vec3(wide, a > .6 ? .8 : 0.0, .22 * (1.0 + a * 2.0) * (a * 1.25 + uHot * .7)));
           if (a < .004) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         }`,
       fragmentShader: `
-        varying float s; varying float h; varying float a; varying float time; uniform vec3 uColor; uniform float uFrom, uTo, uDash, uNow, uHot; ${ACROSS}
+        varying float s; varying float h; varying float a; varying float time; varying float wide; uniform vec3 uColor; uniform float uFrom, uTo, uDash, uNow, uHot; ${ACROSS}
         void main() {
-          vec4 g = across(1.0 + smoothstep(.3, .5, a) * .30 + smoothstep(.6, 1.0, a) * .9, .8);
+          vec4 g = across(wide, .8);
           float inside = smoothstep(uFrom - 1.5, uFrom, s) * (1.0 - smoothstep(uTo, uTo + 1.5, s));
           float since = uNow - time, whole = h > .5 ? dotted(s, uDash) : 1.0;
           float hot = since > 0.0 ? exp(-since * 1.3) * uHot : 0.0;
@@ -323,23 +352,21 @@ export class Embers {
   }
 
   setRuns(tracks) {
-    const [position, along, side, fact, index] = [[], [], [], [], []];
+    let count = 0;
+    const strips = tracks.map(({ line }) => { const strip = [count, line.n]; count += line.n * 2; return strip; });
+    const g = roomFor(count, [["position", 3], ["along", 2], ["side", 1], ["fact", 4]], stripIndex(...strips), THREE.StaticDrawUsage);
+    const { position, along, side, fact } = g.attributes;
     tracks.forEach(({ line }, run) => {
-      const way = new Float32Array(line.n * 2);
-      tangents(line.x, line.z, way);
-      stripIndex(line.n, position.length / 3, index);
-      for (let i = 0; i < line.n; i++) {
+      const way = tangents(line.x, line.z);
+      for (let i = 0, k = strips[run][0]; i < line.n; i++) {
         for (const edge of [-1, 1]) {
-          position.push(line.x[i], 0, line.z[i]);
-          along.push(way[i * 2], way[i * 2 + 1]);
-          side.push(edge);
-          fact.push(line.s[i], run, line.gap[i], line.t[i]);
+          position.setXYZ(k, line.x[i], 0, line.z[i]);
+          along.setXY(k, way[i * 2], way[i * 2 + 1]);
+          side.setX(k, edge);
+          fact.setXYZW(k++, line.s[i], run, line.gap[i], line.t[i]);
         }
       }
     });
-    const g = new THREE.BufferGeometry();
-    for (const [name, list, size] of [["position", position, 3], ["along", along, 2], ["side", side, 1], ["fact", fact, 4]]) g.setAttribute(name, new THREE.Float32BufferAttribute(list, size));
-    g.setIndex(index);
     this.mesh.geometry.dispose();
     this.mesh.geometry = g;
     this.wake.fill(0);
@@ -349,14 +376,31 @@ export class Embers {
 /** What the standing sheets have in common. It is the part of the course that is shown, and what was driven already. */
 const STANDING = `
 uniform float uNow, uFrom, uTo, uAhead, uPower, uFocusFrom, uFocusTo, uFocus; varying float deep;
+float metres; // How many metres of the course lie on a pixel. strength() sets it for post().
 float strength(float time, float s) {
-  float w = max(fwidth(s), 1e-4), inside = clamp((s - uFrom) / w + 1.0, 0.0, 1.0) * clamp((uTo - s) / w + 1.0, 0.0, 1.0);
+  metres = max(fwidth(s), 1e-4);
+  float inside = clamp((s - uFrom) / metres + 1.0, 0.0, 1.0) * clamp((uTo - s) / metres + 1.0, 0.0, 1.0);
   float focus = smoothstep(uFocusFrom - 3.0, uFocusFrom, s) * (1.0 - smoothstep(uFocusTo, uFocusTo + 3.0, s));
   // Between the camera and a car that it follows, a sheet would be seen from its edge and hide the car.
-  return (uNow > time ? 1.0 : uAhead) * inside * uPower * mix(1.0, mix(.45, 1.25, focus), uFocus) * smoothstep(15.0, 24.0, deep);
+  float power = (uNow > time ? 1.0 : uAhead) * inside * uPower * mix(1.0, mix(.45, 1.25, focus), uFocus) * smoothstep(15.0, 24.0, deep);
+  if (power == 0.0) discard; // The sheets follow the whole course, and most of it is not shown.
+  return power;
 }
 /** The upright line where the shown part begins and where it ends. It ties the upper edge to the road. */
-float post(float s) { return clamp(1.6 - min(abs(s - uFrom), abs(s - uTo)) / max(fwidth(s), 1e-4), 0.0, 1.0); }`;
+float post(float s) { return clamp(1.6 - min(abs(s - uFrom), abs(s - uTo)) / metres, 0.0, 1.0); }`;
+
+/** How steeply the values of a list rise at a point, for each metre along the course. */
+function slope(list, stations, i) {
+  const a = Math.max(0, i - 1), b = Math.min(list.length - 1, i + 1);
+  return (list[b] - list[a]) / Math.max(0.1, stations[b] - stations[a]);
+}
+/** Put the corner k of a standing sheet over the point i of a line. */
+function stand({ attributes: { position: { array: at }, lean: { array: lean }, fact: { array: fact } } }, k, { x, z }, sides, i, time, s, value, edge) {
+  const p = k * 3, q = k * 4, r = i * 4;
+  at[p] = x[i]; at[p + 2] = z[i];
+  lean[q] = sides[r]; lean[q + 1] = sides[r + 1]; lean[q + 2] = sides[r + 2]; lean[q + 3] = sides[r + 3];
+  fact[q] = time; fact[q + 1] = s; fact[q + 2] = value; fact[q + 3] = edge;
+}
 
 /**
  * The standing sheet along the course. It has two forms.
@@ -375,10 +419,11 @@ export class Sheet {
     this.kind = "gap";
     this.goal = { gap: 1, speed: 0 };
     this.rate = 0;
+    this.old = { gap: false, speed: false }; // Whether a form still has to follow the lines. It does that before it can be seen.
     const thin = { uCore: { value: 0.03 }, uCorePx: { value: 1.05 }, uHalo: { value: 0.16 }, uHaloPx: { value: 4 }, uMostPx: { value: 18 } };
     const make = (order, vertexShader, fragmentShader, extra = {}) => drawing(new THREE.BufferGeometry(), new THREE.ShaderMaterial({ uniforms: { ...this.uniforms, ...extra }, ...layered, vertexShader, fragmentShader }), order);
     // On a tall screen the sheet leans to the outer side of the course, because a standing one would be seen from its edge.
-    const GROW = `attribute vec4 lean; uniform float uLean; 
+    const GROW = `attribute vec4 lean; uniform float uLean;
       vec3 grow() { return vec3(lean.x * uLean, 1.0 - abs(uLean), lean.y * uLean); }
       /** The direction of an edge that stands tall metres high and rises by climb on each metre. */
       vec3 edgeWay(vec2 along, float tall, float climb) { return normalize(vec3(along.x, 0.0, along.y) + grow() * climb + vec3(lean.z, 0.0, lean.w) * uLean * tall); }`;
@@ -391,8 +436,8 @@ export class Sheet {
         pixels = projectionMatrix[1][1] * uPixels.y * .5 / (max(1.0, deep) * uScale);
         f = fact; up = fact.w;
         float gap = fact.z - uZero; lead = gap; tall = abs(gap) * uRise * uGap;
-        ${edge ? "gl_Position = ribbon(position + grow() * tall, edgeWay(along, tall, sign(gap) * climb * uRise * uGap), fact.w * 2.0 - 1.0, vec2(0.0), 0.0);"
-    : "gl_Position = projectionMatrix * viewMatrix * vec4(position + grow() * up * tall, 1.0);"}
+        gl_Position = ${edge ? "ribbon(position + grow() * tall, edgeWay(along, tall, sign(gap) * climb * uRise * uGap), fact.w * 2.0 - 1.0, vec2(0.0), 0.0, vec3(1.0, .7, .5))"
+    : "projectionMatrix * viewMatrix * vec4(position + grow() * up * tall, 1.0)"};
       }`;
     const leader = "vec3 c = mix(uColorA, uColorB, smoothstep(-.002, .002, lead)); float p = strength(f.x, f.y) * smoothstep(4.0, 11.0, tall * pixels) * uGap;"; // Where the sheet is lower than the line is wide, only the line shows.
     this.sheet = make(7, gapVertex(false), `
@@ -420,14 +465,14 @@ export class Sheet {
         deep = -(viewMatrix * vec4(position, 1.0)).z;
         f = fact; up = fact.w; run = climb.y; h = climb.z;
         float tall = fact.z * uTall * uSpeed;
-        ${edge ? "gl_Position = ribbon(position + grow() * tall, edgeWay(along, tall, climb.x * uTall * uSpeed), fact.w * 2.0 - 1.0, vec2(0.0), 0.0);"
-    : "gl_Position = projectionMatrix * viewMatrix * vec4(position + grow() * up * tall, 1.0);"}
+        gl_Position = ${edge ? "ribbon(position + grow() * tall, edgeWay(along, tall, climb.x * uTall * uSpeed), fact.w * 2.0 - 1.0, vec2(0.0), 0.0, vec3(1.0, .8, .45))"
+    : "projectionMatrix * viewMatrix * vec4(position + grow() * up * tall, 1.0)"};
       }`;
     this.walls = make(7.1, speedVertex(false), `
       varying vec4 f; varying float up; varying float run; varying float h; uniform vec3 uColorA, uColorB; uniform float uSpeed, uGrade, uNight; ${STANDING}
       void main() {
-        vec3 c = run < .5 ? uColorA : uColorB; float p = strength(f.x, f.y) * uSpeed;
         float v = up * f.z / uGrade, w = max(fwidth(v), 1e-4);
+        vec3 c = run < .5 ? uColorA : uColorB; float p = strength(f.x, f.y) * uSpeed;
         float grade = clamp(.9 - abs(v - floor(v + .5)) / w, 0.0, 1.0) * step(.5, v) * (1.0 - smoothstep(.10, .30, w));
         float body = (.05 + .17 * up * up) * mix(1.0, .55, run) * (h > .5 ? .3 : 1.0);
         vec4 light = vec4(c * body * 1.5 + vec3(.55) * grade * .5, body * .4), paint = vec4(c * body * 1.6, body * 1.6) * (1.0 - grade * .8) + vec4(1.0) * grade * .8;
@@ -459,6 +504,7 @@ export class Sheet {
     const [g, s] = [this.uniforms.uGap.value, this.uniforms.uSpeed.value];
     this.sheet.visible = this.edge.visible = g > 0.002;
     this.walls.visible = this.band.visible = this.tops.visible = s > 0.002;
+    this.#fill();
   }
 
   /** Change the form of the sheet to "gap" or "speed" within a time. The old form sinks into the road while the new one rises. */
@@ -487,57 +533,57 @@ export class Sheet {
     return moves;
   }
 
-  /** Follow the drawn line of the first run. `gap` holds the seconds at the same points. The walls of the speed need the second trail too. */
-  set(trail, stations, gap, other = null) {
+  /** Follow the drawn lines of both runs. `gap` holds the seconds at the same points. The gap stands on the first line, and the walls of the speed stand on both. */
+  set(trail, stations, gap, other) {
     const { n } = trail;
     if (this.n !== n) {
       this.n = n;
       for (const mesh of [this.sheet, this.walls, this.band]) mesh.geometry.dispose();
-      this.sheet.geometry = this.edge.geometry = roomFor(n * 2, [["position", 3], ["fact", 4], ["along", 2], ["lean", 4], ["climb", 1]], stripIndex(n));
-      this.walls.geometry = this.tops.geometry = roomFor(n * 4, [["position", 3], ["fact", 4], ["along", 2], ["lean", 4], ["climb", 3]], stripIndex(n, n * 2, stripIndex(n)));
-      this.band.geometry = roomFor(n * 2, [["position", 3], ["fact", 4], ["lean", 4], ["more", 2]], stripIndex(n));
-      if (!other) { this.walls.geometry.setDrawRange(0, 0); this.band.geometry.setDrawRange(0, 0); }
+      this.sheet.geometry = this.edge.geometry = roomFor(n * 2, [["position", 3], ["fact", 4], ["along", 2], ["lean", 4], ["climb", 1]], stripIndex([0, n]));
+      this.walls.geometry = this.tops.geometry = roomFor(n * 4, [["position", 3], ["fact", 4], ["along", 2], ["lean", 4], ["climb", 3]], stripIndex([0, n], [n * 2, n]));
+      this.band.geometry = roomFor(n * 2, [["position", 3], ["fact", 4], ["lean", 4], ["more", 2]], stripIndex([0, n]));
     }
-    const { position, fact, along, lean, climb } = this.sheet.geometry.attributes;
-    const sides = sidesOf(trail.way);
-    const slope = (list, i) => { const [a, b] = [Math.max(0, i - 1), Math.min(n - 1, i + 1)]; return (list[b] - list[a]) / Math.max(0.1, stations[b] - stations[a]); };
-    for (let i = 0; i < n; i++) {
-      const steep = slope(gap, i);
-      for (const edge of [0, 1]) {
-        const k = i * 2 + edge;
-        position.setXYZ(k, trail.x[i], 0, trail.z[i]);
-        fact.setXYZW(k, trail.t[i], stations[i], gap[i], edge);
-        along.setXY(k, trail.way[i * 2], trail.way[i * 2 + 1]);
-        lean.setXYZW(k, sides[i * 4], sides[i * 4 + 1], sides[i * 4 + 2], sides[i * 4 + 3]);
-        climb.setX(k, steep);
-      }
-    }
-    changed(this.sheet.geometry);
-    if (!other) return;
-    const [w, d] = [this.walls.geometry, this.band.geometry];
-    w.setDrawRange(0, Infinity);
-    d.setDrawRange(0, Infinity);
-    [trail, other].forEach((run, r) => {
-      const falls = r ? sidesOf(run.way) : sides;
+    this.lines = { trail, stations, gap, other };
+    this.old = { gap: true, speed: true };
+    this.#fill(trail.still && other.still); // While a line changes, only what can be seen follows it. Lines that stand still fill both forms, so the first step to a corner does not wait for its walls.
+  }
+
+  /** Let the forms that can be seen follow the lines, or all of them. */
+  #fill(all = false) {
+    const { old, n } = this;
+    if (old.gap && (all || this.sheet.visible)) {
+      const { trail, stations, gap } = this.lines, { climb, along } = this.sheet.geometry.attributes, sides = sidesOf(trail.way);
       for (let i = 0; i < n; i++) {
-        const steep = slope(run.mps, i);
-        for (const edge of [0, 1]) {
-          const k = (r * n + i) * 2 + edge;
-          w.attributes.position.setXYZ(k, run.x[i], 0, run.z[i]);
-          w.attributes.fact.setXYZW(k, trail.t[i], stations[i], run.mps[i], edge);
-          w.attributes.along.setXY(k, run.way[i * 2], run.way[i * 2 + 1]);
-          w.attributes.lean.setXYZW(k, falls[i * 4], falls[i * 4 + 1], falls[i * 4 + 2], falls[i * 4 + 3]);
-          w.attributes.climb.setXYZ(k, steep, r, run.hole[i]);
+        const steep = slope(gap, stations, i);
+        for (let edge = 0; edge < 2; edge++) {
+          stand(this.sheet.geometry, i * 2 + edge, trail, sides, i, trail.t[i], stations[i], gap[i], edge);
+          climb.setX(i * 2 + edge, steep);
+          along.setXY(i * 2 + edge, trail.way[i * 2], trail.way[i * 2 + 1]);
         }
-        const k = i * 2 + r;
-        d.attributes.position.setXYZ(k, run.x[i], 0, run.z[i]);
-        d.attributes.fact.setXYZW(k, trail.t[i], stations[i], run.mps[i], r);
-        d.attributes.lean.setXYZW(k, falls[i * 4], falls[i * 4 + 1], falls[i * 4 + 2], falls[i * 4 + 3]);
-        d.attributes.more.setXY(k, trail.mps[i] - other.mps[i], Math.max(trail.hole[i], other.hole[i]));
       }
-    });
-    changed(w);
-    changed(d);
+      changed(this.sheet.geometry);
+      old.gap = false;
+    }
+    if (old.speed && (all || this.walls.visible)) {
+      const { trail, stations, other } = this.lines, { climb, along } = this.walls.geometry.attributes, { more } = this.band.geometry.attributes;
+      [trail, other].forEach((run, r) => {
+        const sides = sidesOf(run.way);
+        for (let i = 0; i < n; i++) {
+          const steep = slope(run.mps, stations, i);
+          for (let edge = 0; edge < 2; edge++) {
+            const k = (r * n + i) * 2 + edge;
+            stand(this.walls.geometry, k, run, sides, i, trail.t[i], stations[i], run.mps[i], edge);
+            climb.setXYZ(k, steep, r, run.hole[i]);
+            along.setXY(k, run.way[i * 2], run.way[i * 2 + 1]);
+          }
+          stand(this.band.geometry, i * 2 + r, run, sides, i, trail.t[i], stations[i], run.mps[i], r);
+          more.setXY(i * 2 + r, trail.mps[i] - other.mps[i], Math.max(trail.hole[i], other.hole[i]));
+        }
+      });
+      changed(this.walls.geometry);
+      changed(this.band.geometry);
+      old.speed = false;
+    }
   }
 }
 
@@ -553,9 +599,8 @@ export class Lines {
       ...view, uCore: { value: core }, uCorePx: { value: corePx }, uHalo: { value: halo }, uHaloPx: { value: haloPx }, uMostPx: { value: 14 }, uPower: { value: 1 }, uNow: { value: 1e4 },
       uInk: { value: PALETTE.map((key) => LIGHT[key]) }, uRim: { value: RIMS.map((key) => LIGHT[key]) },
     };
-    const index = [];
-    for (let i = 0; i < room; i++) { const k = i * 4; index.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
-    const g = roomFor(room * 4, [["position", 3], ["along", 3], ["side", 1], ["tint", 3], ["form", 3]], index);
+    const strips = Array.from({ length: room }, (_, i) => [i * 4, 2]);
+    const g = roomFor(room * 4, [["position", 3], ["along", 3], ["side", 1], ["tint", 3], ["form", 3]], stripIndex(...strips));
     this.mesh = drawing(g, new THREE.ShaderMaterial({
       uniforms: this.uniforms, ...layered,
       vertexShader: `
@@ -563,7 +608,7 @@ export class Lines {
         uniform vec3 uInk[${PALETTE.length}]; uniform vec3 uRim[${PALETTE.length}]; ${RIBBON}
         void main() {
           int k = int(form.x + .5); c = form.x < -.5 ? tint : uInk[k]; rim = form.x < -.5 ? tint * .3 : uRim[k]; f = form.yz;
-          gl_Position = ribbon(position, along, side, vec2(0.0), 0.0);
+          gl_Position = ribbon(position, along, side, vec2(0.0), 0.0, vec3(1.0, .8, .35 * form.y));
         }`,
       fragmentShader: `
         varying vec3 c; varying vec3 rim; varying vec2 f; uniform float uPower, uNow; ${ACROSS}

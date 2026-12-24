@@ -112,7 +112,8 @@ canvas { display: block; }
 .run.a { --own: var(--paintA); --word: var(--a); } .run.b { --own: var(--paintB); --word: var(--b); }
 .run b { position: absolute; left: 0; right: 0; bottom: 0; font-size: 14px; font-weight: 600; line-height: 18px; color: var(--quiet); }
 .run i { position: absolute; left: 50%; bottom: 21px; width: 3px; margin-left: -1.5px; border-radius: 2px; height: calc(4px + var(--long) * var(--room)); background: var(--own); transition: height .7s var(--glide), background .3s; }
-.everyone.playing .run i { transition-duration: .15s; } .everyone.playing .run .value { transition-duration: .15s; }
+.everyone.playing .run i { transition: background .15s; } .everyone.playing .run .value { transition: opacity .15s; } /* While all runs race, day.js moves the lines with every picture. */
+.back .run i, .back .run .value { transition-duration: .15s; } /* After that they return to the times of the runs. */
 .run i::before { content: ""; position: absolute; left: 50%; top: -4px; width: 9px; height: 9px; margin-left: -4.5px; border-radius: 50%; background: var(--own); border: 2px solid var(--own); transition: transform .2s, background .3s; }
 .run.open i::before { background: var(--ground); }
 .run.doubt i { background: repeating-linear-gradient(var(--own) 0 3px, transparent 3px 6px); }

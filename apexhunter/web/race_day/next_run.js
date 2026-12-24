@@ -31,9 +31,11 @@ export class NextRun {
 
   /** Show the brief after a run. `id` is the document of the event. */
   show(id, event, run, metric) {
-    if (this.id !== id || !this.run || !sameRecording(this.run, [run])) { this.form = null; this.body.scrollTop = 0; }
+    const other = this.id !== id || !this.run || !sameRecording(this.run, [run]);
+    if (other) this.form = null;
     Object.assign(this, { id, event, run, metric, words: wording(event.raw, metric) });
     this.render();
+    if (other) this.body.scrollTop = 0;
   }
 
   /** Leave the brief. Words that are not saved stay as a draft. */

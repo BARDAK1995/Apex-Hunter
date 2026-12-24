@@ -13,7 +13,7 @@ import { Charts } from "./charts.js";
 import { Day } from "./day.js";
 import { Headline } from "./headline.js";
 import { NextRun } from "./next_run.js";
-import { setLook } from "./look.js";
+import { give, setLook, writeLook } from "./look.js";
 import { wording } from "../js/brief.js";
 import { sameRecording, speedIn } from "../js/measure.js";
 
@@ -56,42 +56,44 @@ let reveal = 1;
 let way = []; // The way of the camera beside the course.
 
 // ---------- The free part of the screen and the poses of the camera ----------
-const wide = () => innerWidth >= 800 && innerHeight >= 560;
-const low = () => innerHeight < 560;
+const win = { w: innerWidth, h: innerHeight }; // The size of the window, which resize() takes. The browser lays out the whole page before it gives these two numbers.
+const wide = () => win.w >= 800 && win.h >= 560;
+const low = () => win.h < 560;
 const charted = () => page.charts && !low(); // A phone that is held sideways has no room for the charts.
-let free = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
-let texts = []; // Boxes of text over the scene. The names stay away from them.
-let frames = new Map(); // The composed pictures of the corners for this window.
-let framesFor = "";
+let free = { left: 0, top: 0, right: win.w, bottom: win.h };
+let texts = null; // Boxes of text over the scene. The names stay away from them. Null means that the next picture reads them.
+const frames = new Map(); // The composed pictures of the corners. The key of a picture holds everything that it depends on. On a phone the free part of the screen is smaller in a corner than over the whole course, and the pictures for both are kept.
+let framesFor = ""; // The event, the window and the free part of the screen as they are now.
 
 /** Where the headline of a corner stands on a wide screen. Beside charts and on a phone that is held sideways, the corner is on its right. */
-const column = () => Math.min(620, innerWidth * (low() ? 0.4 : 0.44));
+const column = () => Math.min(620, win.w * (low() ? 0.4 : 0.44));
 
 /** Whether the brief stands on the right. On an upright phone it covers the lower part of the screen. */
 const besideBrief = () => $("#brief").offsetTop < 10;
 
+/** Measure the parts of the page around the scene. It reads before it writes, so that the browser lays out the page once. Only the picture of the grip stands on the new height of the controls, so it is read after that. */
 function measure() {
-  const [deck, brief] = [$("#deck"), $("#brief")];
+  const [deck, brief, grip] = [$("#deck"), $("#brief"), $("#grip")];
   const whole = race.stretch.kind === "course";
-  const { style } = document.documentElement;
-  if (event) headline.say(phrase()); // The words for this view, because the picture begins under them on a phone.
-  free = { left: 0, top: wide() ? (whole && page.view === "above" ? 96 : 66) : low() ? 50 : whole && page.view === "above" ? Math.max(176, $(".say:not(.old)")?.getBoundingClientRect().bottom + 8 || 0) : 150, right: innerWidth, bottom: innerHeight - deck.offsetHeight - 4 };
+  if (event) speak(); // The words for this view, because the picture begins under them on a phone.
+  const height = deck.offsetHeight;
+  free = { left: 0, top: wide() ? (whole && page.view === "above" ? 96 : 66) : low() ? 50 : whole && page.view === "above" ? Math.max(176, $(".say:not(.old)")?.getBoundingClientRect().bottom + 8 || 0) : 150, right: win.w, bottom: win.h - height - 4 };
   if ((low() && !whole) || (charted() && wide())) free.left = column();
-  if (charted() && wide()) free.right -= $("#grip").offsetWidth + 50;
-  if (page.brief && besideBrief()) {
-    free.right = innerWidth - brief.offsetWidth;
-    if (low()) Object.assign(free, { left: 0, bottom: innerHeight - 6 }); // There is no room for the controls.
+  if (charted() && wide()) free.right -= grip.offsetWidth + 50;
+  const beside = page.brief && besideBrief() ? brief.offsetWidth : 0;
+  if (beside) {
+    free.right = win.w - beside;
+    if (low()) Object.assign(free, { left: 0, bottom: win.h - 6 }); // There is no room for the controls.
   } else if (page.brief) Object.assign(free, { top: 56, bottom: brief.offsetTop - 6 });
-  style.setProperty("--deck", `${deck.offsetHeight}px`);
+  for (const node of document.querySelectorAll(".shade.bottom, #back, #grip, #facts")) give(node, "--deck", `${height}px`);
   // The arrows stand at the edges, under the words on a wide screen and in a corner, and beside the picture of the grip while the charts are open.
-  const grip = $("#grip").getBoundingClientRect();
-  const middle = charted() ? (wide() ? grip.bottom + 34 : grip.top - 34) : free.top + (free.bottom - free.top) * (wide() || (!low() && !whole) ? 0.62 : 0.5);
-  style.setProperty("--middle", `${Math.round(middle)}px`);
-  style.setProperty("--left", `${low() ? Math.round(free.left) : 0}px`);
-  style.setProperty("--right", `${page.brief && besideBrief() ? brief.offsetWidth : 0}px`);
-  readTexts();
-  const now = JSON.stringify([innerWidth, innerHeight, cornerRoom()]);
-  if (now !== framesFor) { frames = new Map(); framesFor = now; composeAhead(); }
+  const middle = charted() ? (wide() ? grip.getBoundingClientRect().bottom + 34 : grip.getBoundingClientRect().top - 34) : free.top + (free.bottom - free.top) * (wide() || (!low() && !whole) ? 0.62 : 0.5);
+  for (const node of document.querySelectorAll(".step")) give(node, "--middle", `${Math.round(middle)}px`);
+  give($("#before"), "--left", `${low() ? Math.round(free.left) : 0}px`);
+  give($("#after"), "--right", `${beside}px`);
+  texts = null;
+  const now = JSON.stringify([event?.serial, win.w, win.h, cornerRoom()]);
+  if (now !== framesFor) { framesFor = now; composeAhead(); }
 }
 
 /** Read where the words over the scene are. */
@@ -108,20 +110,20 @@ function readTexts() {
 
 /** The free part as shares of the screen, with its middle from -1 to 1. */
 function room() {
-  const [w, h] = [innerWidth, innerHeight];
+  const { w, h } = win;
   return { x: (free.left + free.right) / w - 1, y: 1 - (free.top + free.bottom) / h, w: (free.right - free.left) / w, h: (free.bottom - free.top) / h };
 }
 
-const home = () => { const along = longAxis(event.course.points, event.course.points[0]); return along + (innerWidth < innerHeight ? 9 : 58) * RAD; };
+const home = () => { const along = longAxis(event.course.points, event.course.points[0]); return along + (win.w < win.h ? 9 : 58) * RAD; };
 
-/** The picture of a part of the course. It is composed once for each window. */
+/** The picture of a part of the course. It is composed once for each free part of the screen. */
 function pictureOf({ start_m, end_m }) {
-  const key = `${start_m} ${end_m}`;
+  const key = `${framesFor} ${start_m} ${end_m}`;
   let found = frames.get(key);
   if (!found) {
     // The pictures of all corners are composed before their words are on the page, so each one leaves the usual place of the words free.
-    const covered = (x, y) => wide() && (x + 1) / 2 * innerWidth < column() && (1 - y) / 2 * innerHeight < 250;
-    found = { work: composing(event, { start_m, end_m }, innerWidth / innerHeight, cornerRoom(), covered, home()) };
+    const covered = (x, y) => wide() && (x + 1) / 2 * win.w < column() && (1 - y) / 2 * win.h < 250;
+    found = { work: composing(event, { start_m, end_m }, win.w / win.h, cornerRoom(), covered, home()) };
     frames.set(key, found);
   }
   return found;
@@ -129,7 +131,7 @@ function pictureOf({ start_m, end_m }) {
 
 /** The free part for the picture of a corner. The headline is lower there than over the whole course, and on a phone that is held sideways it stands on the left. */
 function cornerRoom() {
-  const [w, h] = [innerWidth, innerHeight];
+  const { w, h } = win;
   const top = page.brief ? 56 : wide() ? 66 : low() ? 50 : 174;
   const left = low() && !page.brief ? column() : free.left;
   return { x: (left + free.right) / w - 1, y: 1 - (top + free.bottom) / h, w: (free.right - left) / w, h: (free.bottom - top) / h };
@@ -144,7 +146,8 @@ function poseOf(stretch) {
 /** Compose the corners in idle moments, a few milliseconds at a time, so that no step to a corner has to wait for it. */
 let ahead = 0;
 function composeAhead() {
-  const later = window.requestIdleCallback ?? ((f) => setTimeout(() => f({ timeRemaining: () => 6 }), 60));
+  // Safari has no idle moments that a page can ask for. A short time between two pictures takes their place.
+  const later = window.requestIdleCallback ?? ((f) => setTimeout(() => { const end = performance.now() + 6; f({ timeRemaining: () => Math.max(0, end - performance.now()) }); }, 60));
   if (ahead || !event) return;
   const work = (idle) => {
     ahead = 0;
@@ -160,19 +163,19 @@ const follow = { x: 0, z: 0, set: false };
 /** The view of a corner. In a long one the camera goes closer and moves with the cars, so that they stay large enough to be cars. */
 function cornerPose() {
   const base = poseOf(race.stretch);
-  const carPx = 4.72 / (2 * base.dist * Math.tan(base.fov * RAD / 2)) * innerHeight;
+  const carPx = 4.72 / (2 * base.dist * Math.tan(base.fov * RAD / 2)) * win.h;
   const near = clamp(carPx / (wide() ? 84 : 72), 0.34, 1);
   const pull = Math.min(1, (1 - near) * 1.5);
   return { ...base, x: base.x + (follow.x - base.x) * pull, z: base.z + (follow.z - base.z) * pull, dist: base.dist * near };
 }
 
 let coursePose = null;
-const abovePose = () => (race.stretch.kind === "course" ? (coursePose ??= overview(event, innerWidth / innerHeight, room())) : cornerPose());
+const abovePose = () => (race.stretch.kind === "course" ? (coursePose ??= overview(event, win.w / win.h, room())) : cornerPose());
 
 function tracksidePose() {
   const [a, b] = race.slots.map((s) => s.state);
   const mean = race.solo ? race.slots[0].station : (race.slots[0].station + race.slots[1].station) / 2;
-  return wayside(way, a, race.solo ? a : b, mean, innerWidth / innerHeight, room(), page.everyone ? 6 : 0);
+  return wayside(way, a, race.solo ? a : b, mean, win.w / win.h, room(), page.everyone ? 6 : 0);
 }
 
 function chasePose() {
@@ -185,7 +188,7 @@ function chasePose() {
     x += Math.sin(past.h); z += Math.cos(past.h);
   }
   const h = Math.atan2(x, z);
-  const tall = innerWidth < innerHeight;
+  const tall = win.w < win.h;
   const { x: sx, y: sy } = room();
   const front = tall ? 2.5 : 4;
   return { x: state.x + Math.sin(h) * front, y: 0.9, z: state.z - Math.cos(h) * front, az: -h, el: (tall ? 17 : 14) * RAD, dist: tall ? 16.5 : 16, fov: tall ? 58 : 42, sx, sy: sy + (tall ? 0.07 : -0.02) };
@@ -197,8 +200,8 @@ const rig = new Rig(stage.picture.camera, $("#gl"), { changed: wakeUp, flicked: 
 /** Let the camera glide to the chosen view. */
 function fly(seconds = 1.3, keep = false) {
   coursePose = null;
+  resizeCharts(); // Most of the time it only reads, so it comes before measure() writes.
   measure();
-  resizeCharts();
   return rig.go(LIVE[page.view], calm.matches ? 0 : seconds, keep);
 }
 
@@ -233,73 +236,87 @@ function justLeft() {
   return since < SPOKEN_S * race.rate ? g : null;
 }
 
-/** What the page says now. */
+/** What the page says now. The key names the words, and the function gives them. They change only at a few moments, so most pictures need no more than the key. */
 function phrase() {
   const { a, b, stretch, clock } = race;
   const pair = [event.serial, a.id, b.id, page.metric].join(" ");
+  if (stretch.kind !== "course") return { key: `${shownIds()} ${pair}`, words: cornerWords };
+  if (race.solo) return { key: pair, words: () => ({ title: a.lap_s === null ? [`${a.label} drives alone`] : [`${a.label} took `, amount(a.lap_s, "", 3)], more: doubts() }) };
   const silent = race.playing && page.view !== "above" && clock > 4;
-  if (stretch.kind !== "course") return cornerWords(pair);
-  if (race.solo) return { key: pair, title: a.lap_s === null ? [`${a.label} drives alone`] : [`${a.label} took `, amount(a.lap_s, "", 3)], more: doubts() };
-  const end = Math.max(a.duration, b.duration);
   if (page.everyone) {
     if (silent && clock < Math.max(...event.tracks.map((t) => t.duration))) return { key: "" };
     const { fastest } = event;
-    return { key: `all ${pair}`, title: [`All ${event.tracks.length} runs from one start`], more: fastest ? [`${fastest.label} was the best run with ${fastest.lap_s.toFixed(3)} s${unlessCones(fastest.run)}.`] : [] };
+    return { key: `all ${pair}`, words: () => ({ title: [`All ${event.tracks.length} runs from one start`], more: fastest ? [`${fastest.label} was the best run with ${fastest.lap_s.toFixed(3)} s${unlessCones(fastest.run)}.`] : [] }) };
   }
-  const found = compare.finding();
-  const play = found && { text: "Play this stretch", run: () => act(() => actions.open(found.segment_ids)) };
-  const sentence = found && [`${a.label} ${found.lost ? "lost" : "gained"} `, amount(found.diff_s, kindOf(found.diff_s)), ` ${found.joint} ${found.name}`];
-  if (clock >= end && compare.lap) {
-    const { delta_s } = compare.lap;
-    const [fast] = delta_s > 0 ? [b] : [a];
-    return { key: `end ${pair}`, title: Number(delta_s.toFixed(3)) === 0 ? ["Both runs took the same time"] : [`${fast.label} was `, amount(delta_s, kindOf(delta_s), 3), " faster"],
-      more: [found && `${a.label} ${found.lost ? "lost" : "gained"} ${found.amount} ${found.joint} ${found.name}.`, ...doubts()].filter(Boolean), action: play };
-  }
+  if (clock >= Math.max(a.duration, b.duration) && compare.lap) return { key: `end ${pair}`, words: endWords };
   if (race.playing && !page.opening && clock > 0) {
     const g = justLeft();
     const told = g && compare.verdict([g]);
-    if (told?.fair && Math.abs(told.diff_s) >= 0.05) return { key: `${g.id} ${pair}`, title: [`${a.label} ${told.lost ? "lost" : "gained"} `, amount(told.diff_s, kindOf(told.diff_s)), ` in ${words.nameOf(g)}`] };
+    if (told?.fair && Math.abs(told.diff_s) >= 0.05) return { key: `${g.id} ${pair}`, words: () => ({ title: [`${a.label} ${told.lost ? "lost" : "gained"} `, amount(told.diff_s, kindOf(told.diff_s)), ` in ${words.nameOf(g)}`] }) };
     if (silent) return { key: "" };
   }
-  return { key: pair, title: sentence ?? [`${a.label} against ${b.label}`], more: [compare.result(), ...doubts()], action: play };
+  return { key: pair, words: courseWords };
+}
+
+/** Say what fits now. Other words cover other parts of the scene. */
+function speak() { if (headline.say(phrase())) texts = null; }
+
+/** The stretch where the first run lost or gained the most, and the way to play it. */
+const playFound = (found) => found && { text: "Play this stretch", run: () => act(() => actions.open(found.segment_ids)) };
+
+function courseWords() {
+  const { a, b } = race;
+  const found = compare.finding();
+  const title = found ? [`${a.label} ${found.lost ? "lost" : "gained"} `, amount(found.diff_s, kindOf(found.diff_s)), ` ${found.joint} ${found.name}`] : [`${a.label} against ${b.label}`];
+  return { title, more: [compare.result(), ...doubts()], action: playFound(found) };
+}
+
+function endWords() {
+  const { a, b } = race;
+  const found = compare.finding();
+  const { delta_s } = compare.lap;
+  const [fast] = delta_s > 0 ? [b] : [a];
+  return { title: Number(delta_s.toFixed(3)) === 0 ? ["Both runs took the same time"] : [`${fast.label} was `, amount(delta_s, kindOf(delta_s), 3), " faster"],
+    more: [found && `${a.label} ${found.lost ? "lost" : "gained"} ${found.amount} ${found.joint} ${found.name}.`, ...doubts()].filter(Boolean), action: playFound(found) };
 }
 
 /** The IDs and the name of the sections that are shown. */
 const shownIds = () => race.stretch.sections.map((g) => g.id);
 const shownName = () => words.stretchName({ segment_ids: shownIds() });
 
-function cornerWords(pair) {
+function cornerWords() {
   const { a, stretch: { sections } } = race;
-  const [key, title] = [`${shownIds()} ${pair}`, [shownName()]];
-  if (race.solo) return { key, title };
+  const title = [shownName()];
+  if (race.solo) return { title };
   const told = compare.verdict(sections);
   const { lines, before } = sections.length === 1 ? compare.reasons(sections[0]) : { lines: compare.faults(sections), before: null };
   const more = [!told ? "The two runs cannot be compared here." : told.even ? "Both runs were equally fast here." : `${a.label} ${told.lost ? "lost" : "gained"} ${told.amount} here.`, ...lines, compare.advice(shownIds())?.text];
-  return { key, title, more: more.filter(Boolean), action: before && { text: `See ${words.nameOf(before)}`, run: () => act(() => actions.corner(before.id)) } };
+  return { title, more: more.filter(Boolean), action: before && { text: `See ${words.nameOf(before)}`, run: () => act(() => actions.corner(before.id)) } };
 }
 
 function put(node, text) { if (node.textContent !== text) node.textContent = text; }
 
+const [gapNode, aheadNode] = document.querySelectorAll("#live .gap > *");
+const speeds = [...document.querySelectorAll("#live .who")].map((box) => [...box.children]); // The name, the speed and its unit for both places.
 /** The numbers that change with every picture. */
 function numbers() {
-  const live = $("#live");
   race.slots.forEach(({ run, state }, i) => {
-    const box = live.querySelector(i ? ".b" : ".a");
-    put(box.querySelector(".name"), run.label);
-    put(box.querySelector("b"), speedIn(page.metric, state.mps, 0));
-    put(box.querySelector("small"), page.metric ? "km/h" : "mph");
+    const [name, speed, unit] = speeds[i];
+    put(name, run.label);
+    put(speed, speedIn(page.metric, state.mps, 0));
+    put(unit, page.metric ? "km/h" : "mph");
   });
-  const [gap, who] = [live.querySelector(".gap b"), live.querySelector(".gap span")];
   if (race.solo) {
-    put(gap, `${clamp(race.clock, 0, race.a.duration).toFixed(2)} s`);
-    put(who, "");
+    put(gapNode, `${clamp(race.clock, 0, race.a.duration).toFixed(2)} s`);
+    put(aheadNode, "");
     return;
   }
   const value = race.liveGap;
   const even = Math.abs(value) < 0.005;
-  put(gap, `${Math.abs(value).toFixed(2)} s`);
-  put(who, even ? "Side by side" : `${value > 0 ? race.b.label : race.a.label} ahead`);
-  who.className = even ? "" : kindOf(value);
+  put(gapNode, `${Math.abs(value).toFixed(2)} s`);
+  put(aheadNode, even ? "Side by side" : `${value > 0 ? race.b.label : race.a.label} ahead`);
+  const kind = even ? "" : kindOf(value);
+  if (aheadNode.className !== kind) aheadNode.className = kind;
 }
 
 /** Bring every control in line with the state. */
@@ -309,7 +326,8 @@ function describe() {
   const segment = inCorner && stretch.sections.length === 1 ? stretch.sections[0] : null;
   const { segments } = event;
   compare = comparison(event, a, b, words, page.metric);
-  day.show({ a, b, segment, everyone: page.everyone, armed: page.armed });
+  day.show({ a, b, segment, everyone: page.everyone, armed: page.armed, racing: page.everyone && race.playing });
+  writeLook(); // The colour of the first or of the second run can stand on another run now.
   page.facts = null;
   page.told = {};
   $("#facts").replaceChildren();
@@ -352,7 +370,7 @@ function describe() {
   $("#after").disabled = inCorner && segments.indexOf(stretch.sections.at(-1)) === segments.length - 1;
   document.querySelectorAll("#live .who").forEach((n, i) => { n.classList.toggle("armed", i === page.armed); n.setAttribute("aria-pressed", String(i === page.armed)); n.setAttribute("aria-label", `${race.slots[i].run.label}. The next run that you choose takes this place.`); });
   put($("#event span"), event.name);
-  headline.say(phrase());
+  speak();
   if (page.brief) nextRun.show(page.id, event, page.subject, page.metric);
   sceneLabels();
 }
@@ -561,7 +579,7 @@ function tapScene(px, py) {
   for (let s = 0; s < event.course.length_m; s += 4) {
     const { x, z } = event.course.at(s);
     p.set(x, 0, z).project(stage.picture.camera);
-    const d = Math.hypot((p.x + 1) / 2 * innerWidth - px, (1 - p.y) / 2 * innerHeight - py);
+    const d = Math.hypot((p.x + 1) / 2 * win.w - px, (1 - p.y) / 2 * win.h - py);
     if (d < best.d && p.z < 1) best = { d, s };
   }
   if (best.s !== undefined) actions.corner(event.segmentAt(best.s).id);
@@ -714,7 +732,6 @@ function use(next, run, a, b) {
   page.subject = run;
   page.outside = outsideOf(event);
   way = waysideOf(event);
-  framesFor = "";
   race.setEvent(event, a, b);
   stage.setEvent(event);
   day.setEvent(event);
@@ -740,7 +757,7 @@ async function show(id, next, run, { a, b }) {
   page.id = id;
   if (first) {
     wait("Drawing the course.");
-    await stage.prepare();
+    await Promise.all([stage.ready, document.fonts.ready]); // The names are measured, so their font must be here.
   } else if (!calm.matches) await new Promise((r) => setTimeout(r, 380));
   if (page.coming !== mine) return; // Another event took its place, or none is left.
   page.coming = null;
@@ -789,31 +806,33 @@ function wakeUp() {
   requestAnimationFrame(draw);
 }
 
-const slow = { sum: 0, own: 0, count: 0 };
-/** A phone whose graphics are too slow gets fewer pixels. Fewer pixels do not help where this page itself needs the time. */
-function watchSpeed(ms) {
+const slow = { sum: 0, late: 0, count: 0 };
+/** A phone whose graphics are too slow gets fewer pixels. A long time between two pictures is not enough to know that, because the page can need the time itself, and Safari gives an embedded page only 30 pictures per second to save power. So the graphics card must also be `late` in most of them, which means that it is still busy with the last picture. */
+function watchSpeed(ms, late) {
   if (ms > 120) return;
   slow.sum += ms; slow.count++;
+  if (late) slow.late++;
   if (slow.count < 50) return;
-  const [mean, own] = [slow.sum / slow.count, slow.own / slow.count];
+  const { sum, late: often, count } = slow;
+  const { picture } = stage;
   const least = Math.min(1.5, devicePixelRatio);
-  Object.assign(slow, { sum: 0, own: 0, count: 0 });
-  if (mean > 21 && own < mean / 2 && stage.picture.pixelRatio > least) resize(Math.max(least, stage.picture.pixelRatio - 0.25));
+  Object.assign(slow, { sum: 0, late: 0, count: 0 });
+  if (sum / count > 21 && often > count / 2 && picture.pixelRatio > least) picture.resize(win.w, win.h, Math.max(least, picture.pixelRatio - 0.25));
 }
 
+/** One picture. First the state moves, then the scene and the charts are drawn, and the page is written last, so that the browser finds its style and its layout once. */
 function draw(now) {
   const dt = clamp((now - last) / 1000, 0.001, 0.1);
-  watchSpeed(now - last);
+  watchSpeed(now - last, stage.picture.late);
   last = now;
   if (!event) { running = false; return; }
   const quick = calm.matches;
-  let busy = false;
-  if (page.hour_now !== page.hour) {
+  const turns = page.hour_now !== page.hour;
+  if (turns) {
     const from = page.hour_now ?? page.hour;
     page.hour_now = quick ? page.hour : from + clamp(page.hour - from, -dt / 0.9, dt / 0.9);
     stage.setHour(page.hour_now);
     setLook(page.hour_now);
-    busy = true;
   }
   if (reveal < 1) reveal = Math.min(1, reveal + dt / REVEAL_S);
   stage.old = race.step(quick && race.jump.share < 1 ? 9 : dt) || stage.old;
@@ -831,33 +850,33 @@ function draw(now) {
   }
   rig.place();
   const { shown: view } = rig;
-  const metre = 2 * view.dist * Math.tan(view.fov * RAD / 2) / innerHeight;
+  const metre = 2 * view.dist * Math.tan(view.fov * RAD / 2) / win.h;
   const whole = race.stretch.kind === "course";
-  busy = stage.draw({ race, dt, quick, metre, reveal, everyone: page.everyone, metric: page.metric, wake: page.wake, fix: whole ? page.fix : null,
-    lean: page.view === "above" && !wide() ? 0.86 * page.outside : 0, height: innerHeight * (page.view === "above" ? (wide() ? 0.095 : 0.062) : 0.12) }) || busy;
-
-  if (headline.say(phrase())) readTexts();
-  drawLabels(metre, sa, sb);
-  numbers();
-  if (page.everyone && race.playing) day.live(behind());
-  else if (page.everyone && day.moving) describe();
-  day.moving = page.everyone && race.playing;
+  let busy = stage.draw({ race, dt, quick, metre, reveal, everyone: page.everyone, metric: page.metric, wake: page.wake, fix: whole ? page.fix : null,
+    lean: page.view === "above" && !wide() ? 0.86 * page.outside : 0, height: win.h * (page.view === "above" ? (wide() ? 0.095 : 0.062) : 0.12) });
+  stage.picture.render();
   busy = timeline.step(dt, quick) || busy;
   timeline.draw();
   if (charted()) charts.draw(page.metric);
+
+  if (turns) writeLook();
   if (document.body.classList.toggle("playing", race.playing) !== draw.playing) {
     draw.playing = race.playing;
     $("#play").setAttribute("aria-label", race.playing ? "Pause" : "Play");
   }
   $("#back").classList.toggle("on", rig.touched && !rig.moving);
-  stage.picture.render();
-  slow.own += performance.now() - last;
+  numbers();
+  if (page.everyone && race.playing) day.live(behind(), dt);
+  else if (day.moving) describe();
+  speak();
+  if (!texts) readTexts();
+  drawLabels(metre, sa, sb); // The names come last, because a new one is measured.
 
-  if (race.playing || !race.settled || rig.moving || rig.loose > 0 || busy || follows || reveal < 1 || labels.restless) requestAnimationFrame(draw);
+  if (turns || race.playing || !race.settled || rig.moving || rig.loose > 0 || busy || follows || reveal < 1 || labels.restless) requestAnimationFrame(draw);
   else {
     running = false;
     $("#time").setAttribute("aria-valuenow", Math.round(race.slots[0].station));
-    $("#time").setAttribute("aria-valuetext", [words.segmentAt(race.slots[0].station), $("#live .gap b").textContent, $("#live .gap span").textContent].filter(Boolean).join(", "));
+    $("#time").setAttribute("aria-valuetext", [words.segmentAt(race.slots[0].station), gapNode.textContent, aheadNode.textContent].filter(Boolean).join(", "));
   }
 }
 
@@ -873,7 +892,18 @@ function behind() {
 const spot = new THREE.Vector3();
 function onScreen(x, y, z) {
   spot.set(x, y, z).project(stage.picture.camera);
-  return spot.z < 1 ? [(spot.x + 1) / 2 * innerWidth, (1 - spot.y) / 2 * innerHeight] : null;
+  return spot.z < 1 ? [(spot.x + 1) / 2 * win.w, (1 - spot.y) / 2 * win.h] : null;
+}
+
+const line = { stretch: null, places: [] };
+/** Places along the shown part of the course. Names stay off the drawn lines where they can. */
+function placesAlong(stretch) {
+  if (line.stretch !== stretch) {
+    const { start_m: from, end_m: to } = stretch;
+    Object.assign(line, { stretch, places: [] });
+    for (let s = from; s <= to; s += (to - from) / 140) line.places.push(event.course.at(s));
+  }
+  return line.places;
 }
 
 /** The names of the scene. They hide while the camera flies, so that nobody has to read a moving word. */
@@ -896,17 +926,7 @@ function drawLabels(metre, sa, sb) {
     }
   }
   labels.sweep();
-  // Names stay off the drawn lines where they can.
-  const lines = [];
-  if (page.view === "above" && !rig.moving) {
-    const [from, to] = stretch.kind === "course" ? [0, event.course.length_m] : [stretch.start_m, stretch.end_m];
-    for (let s = from; s <= to; s += (to - from) / 140) {
-      const { x, z } = event.course.at(s);
-      const at = onScreen(x, 0, z);
-      if (at) lines.push(at);
-    }
-  }
-  labels.place(stage.picture.camera, free, innerWidth, innerHeight, taken, lines);
+  labels.place(stage.picture.camera, free, win.w, win.h, taken, page.view === "above" && !rig.moving ? placesAlong(stretch) : []);
 }
 
 // ---------- Start ----------
@@ -914,8 +934,10 @@ function resizeCharts() {
   if (timeline.width !== $("#time").clientWidth || timeline.height !== $("#time").clientHeight || charts.height !== $("#traces").clientHeight) { timeline.resize(); charts.resize(); }
 }
 
-function resize(ratio) {
-  stage.picture.resize(innerWidth, innerHeight, typeof ratio === "number" ? ratio : Math.min(2, devicePixelRatio || 1));
+function resize() {
+  Object.assign(win, { w: innerWidth, h: innerHeight });
+  frames.clear(); // The pictures for another window are of no use now.
+  stage.picture.resize(win.w, win.h, Math.min(2, devicePixelRatio || 1));
   timeline.resize();
   charts.resize();
   if (event) wakeUp();
@@ -978,8 +1000,8 @@ addEventListener("online", news);
 addEventListener("offline", news);
 
 setLook(page.hour);
+writeLook();
 resize();
-await document.fonts.ready;
 sync();
 store.start();
 

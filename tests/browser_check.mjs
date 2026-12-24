@@ -1377,6 +1377,69 @@ await check("The race-day page fits every screen and refuses what is no copy", a
   await calmly(false);
 });
 
+await check("Each picture of the race costs the browser little, and the page stays sharp", async () => {
+  const event = await api(at(CRAZYTAXIWAY, "race-day"));
+  // Count the pictures and the programs of the graphics card. A test sets the time between two pictures and whether the card is late.
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: `if (location.pathname === "/race_day.html") {
+    Object.assign(window, { pictures: 0, programs: 0, between: 0, late: false });
+    const next = requestAnimationFrame, card = WebGL2RenderingContext.prototype, { linkProgram, getSyncParameter } = card;
+    let last = 0;
+    window.requestAnimationFrame = (draw) => next(function wait(now) {
+      if (now - last < between - 2) return next(wait);
+      last = now;
+      pictures++;
+      draw(now);
+    });
+    card.linkProgram = function (program) { programs++; linkProgram.call(this, program); };
+    card.getSyncParameter = function (sync, name) { return name === this.SYNC_STATUS ? (late ? this.UNSIGNALED : this.SIGNALED) : getSyncParameter.call(this, sync, name); };
+  }` });
+  await openRaceDay({ motion: true });
+  // The browser finds a module early only when race_day.html names it.
+  const unnamed = await page(() => {
+    const named = new Set([...document.querySelectorAll("link[rel=modulepreload]")].map((link) => link.href));
+    return performance.getEntriesByType("resource").map(({ name }) => name).filter((name) => /\.js$/.test(name) && !named.has(name));
+  });
+  assert.deepEqual(unnamed, [], "race_day.html does not name these modules, so the browser finds them late.");
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  for (const name of [CRAZYTAXIWAY, BACK_TO_SCHOOL]) {
+    await paste(JSON.stringify(name === CRAZYTAXIWAY ? event : await api(at(name, "race-day"))));
+    await until(name, async () => await said("#event") === name && await has("ready"));
+  }
+  const ready = await page(() => programs);
+  await click("#event");
+  await page((name) => [...document.querySelectorAll("#menu .open")].find((el) => el.textContent.includes(name)).click(), CRAZYTAXIWAY);
+  await until("The first event", async () => await said("#event") === CRAZYTAXIWAY && await has("ready"));
+  await click("#after");
+  await until("The corner", () => has("corner"));
+  await sleep(1500);
+  await click("#leave");
+  await click("#all");
+  await sleep(1500);
+  assert.equal(await page(() => programs) - ready, 0, "The graphics card gets programs while the race runs.");
+
+  await send("Performance.enable");
+  const work = async () => {
+    const { metrics } = await send("Performance.getMetrics");
+    const of = (name) => metrics.find((m) => m.name === name).value;
+    return [of("LayoutCount"), of("RecalcStyleCount"), await page(() => pictures)];
+  };
+  const before = await work();
+  await sleep(2000);
+  const [layouts, styles, drawn] = (await work()).map((n, i) => n - before[i]);
+  await send("Performance.disable");
+  assert.ok(drawn > 20, `The race drew ${drawn} pictures.`);
+  assert.ok(layouts <= 1.05 * drawn && styles <= 1.05 * drawn, `${drawn} pictures took ${layouts} layouts and ${styles} passes of style.`);
+
+  // Safari gives a page in a frame 30 pictures per second until the first touch. That alone says nothing about the graphics card.
+  const sharp = () => page(() => document.getElementById("gl").width / innerWidth);
+  await page(() => { between = 1000 / 30; });
+  await sleep(4000);
+  assert.equal(await sharp(), 2, "The picture lost pixels although the graphics card was in time.");
+  await page(() => { late = true; });
+  await until("The smaller picture for a late graphics card", async () => await sharp() < 2);
+  return `${(layouts / drawn).toFixed(2)} layouts and ${(styles / drawn).toFixed(2)} passes of style for each picture`;
+});
+
 await check("Words for a plan keep their stretch after Fix has moved", async () => {
   await open(CRAZYTAXIWAY);
   const { fix, target } = await api(at(CRAZYTAXIWAY, "next-run"));

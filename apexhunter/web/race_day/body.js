@@ -28,10 +28,9 @@ function spline(t, v, first = null, last = null) {
   m[n - 1] = (w - q * u[n - 2]) / (q * m[n - 2] + 1);
   for (let i = n - 2; i >= 0; i--) m[i] = m[i] * m[i + 1] + u[i];
   return (x) => {
-    let [a, b] = [0, n - 1];
+    let a = 0, b = n - 1;
     while (b - a > 1) { const k = (a + b) >> 1; if (t[k] > x) b = k; else a = k; }
-    const d = t[b] - t[a];
-    const [A, B] = [(t[b] - x) / d, (x - t[a]) / d];
+    const d = t[b] - t[a], A = (t[b] - x) / d, B = (x - t[a]) / d;
     return A * v[a] + B * v[b] + ((A ** 3 - A) * m[a] + (B ** 3 - B) * m[b]) * d * d / 6;
   };
 }
@@ -90,17 +89,17 @@ const body = (() => {
   const rows = PROFILES[0].y.map((_, j) => ({ y: spline(places, PROFILES.map((p) => p.y[j]), 0, 0), d: spline(places, PROFILES.map((p) => p.d[j]), 0, 0) }));
   const middle = spline(places, PROFILES.map((p) => p.middle));
   const spine = spline(SPINE.map((p) => p[0]), SPINE.map((p) => p[1]));
-  const side = (s, j) => {
+  /** The rows of the side at one place of the outline. */
+  const side = (s) => {
     const e = 1e-3;
     const [a, b] = [Math.max(0, s - e), Math.min(whole, s + e)];
     let [tx, tz] = [ahead(b) - ahead(a), right(b) - right(a)];
-    const l = Math.hypot(tx, tz);
+    const l = Math.hypot(tx, tz), [x, z] = [ahead(s), right(s)];
     [tx, tz] = [tx / l, tz / l];
-    const d = rows[j].d(s);
-    return [ahead(s) - tz * d, rows[j].y(s), right(s) + tx * d];
+    return ({ y, d }) => { const deep = d(s); return [x - tz * deep, y(s), z + tx * deep]; };
   };
   // The upper edge of the side as a list, to find its height and width at a place.
-  const rim = steps(0, whole, 500).map((s) => side(s, EDGE));
+  const rim = steps(0, whole, 500).map((s) => side(s)(rows[EDGE]));
   const rimAt = (x) => {
     let [a, b] = [0, rim.length - 1];
     while (b - a > 1) { const k = (a + b) >> 1; if (rim[k][0] < x) b = k; else a = k; }
@@ -117,7 +116,7 @@ const body = (() => {
   const across = (s) => {
     const key = Math.round(s * 1e5);
     if (known.has(key)) return known.get(key);
-    const points = rows.map((_, j) => side(s, j));
+    const points = rows.map(side(s));
     const [ex, , ez] = points[EDGE];
     const mx = middle(s);
     for (const r of OVER) { const [x, z] = [between(ex, mx, r), ez * (1 - r)]; points.push([x, cover(x, z), z]); }
@@ -140,8 +139,10 @@ export const WHOLE = body.whole; // The length of the outline from the nose to t
 const cabin = (() => {
   const t = CABIN.map((_, i) => i);
   const lines = ["C", "R", "B"].map((name) => [0, 1, 2].map((k) => spline(t, CABIN.map((c) => c[name][k] ?? 0))));
+  const known = new Map(); // The three lines at a place of the way.
   return (u, v) => {
-    const [C, R, B] = lines.map((l) => l.map((f) => f(u)));
+    if (!known.has(u)) known.set(u, lines.map((l) => l.map((f) => f(u))));
+    const [C, R, B] = known.get(u);
     const [a, b, c] = [(1 - v) ** 2, 2 * FLAT * v * (1 - v), v * v];
     return [0, 1, 2].map((k) => (a * C[k] + b * R[k] + c * B[k]) / (a + b + c));
   };
@@ -160,13 +161,12 @@ class Pile {
   }
   /** A triangle that looks to the side of its normals. */
   face(a, b, c) {
-    const [P, N] = [this.position, this.normal];
-    const [p, q, r] = [a, b, c].map((i) => P.slice(i * 3, i * 3 + 3));
-    const [e, f] = [q.map((v, k) => v - p[k]), r.map((v, k) => v - p[k])];
-    const n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
-    if (Math.hypot(...n) < 1e-9) return;
-    const m = [0, 1, 2].map((k) => N[a * 3 + k] + N[b * 3 + k] + N[c * 3 + k]);
-    if (n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < 0) this.index.push(a, c, b); else this.index.push(a, b, c);
+    const { position: P, normal: N } = this, [p, q, r] = [a * 3, b * 3, c * 3];
+    const ex = P[q] - P[p], ey = P[q + 1] - P[p + 1], ez = P[q + 2] - P[p + 2], fx = P[r] - P[p], fy = P[r + 1] - P[p + 1], fz = P[r + 2] - P[p + 2];
+    const x = ey * fz - ez * fy, y = ez * fx - ex * fz, z = ex * fy - ey * fx;
+    if (Math.sqrt(x * x + y * y + z * z) < 1e-9) return;
+    const looks = x * (N[p] + N[q] + N[r]) + y * (N[p + 1] + N[q + 1] + N[r + 1]) + z * (N[p + 2] + N[q + 2] + N[r + 2]);
+    if (looks < 0) this.index.push(a, c, b); else this.index.push(a, b, c);
   }
   quad(a, b, c, d) { this.face(a, b, c); this.face(b, d, c); }
   /** A grid of points. keep tells which cells are drawn. */
@@ -231,20 +231,26 @@ export function carBody(quality) {
   const columns = columnsOf(level);
   const deep = quality > 0; // Only a near car has a true recess for its plate.
   const holeFrom = level.rows.indexOf(6.5), holeTo = level.rows.indexOf(7.5);
+  const surface = (s, j) => body.across(s)(j);
+  // Both halves of the car are the same, so the shell and the cabin are computed once. Outwards is away from a line inside the car.
+  const outwards = (n, p, x, y) => { const turn = n[0] * (p[0] - x) + n[1] * (p[1] - y) + n[2] * p[2] < 0 ? -1 : 1; return n.map((v) => v * turn); };
+  const shell = columns.map((c) => rowsOf(level, c).map((j) => {
+    const p = surface(c.s, j);
+    const n = normalOf(surface, c.s, j, 0.004, 0.03, 0, WHOLE, 0, LAST);
+    if (p[2] < 1e-3) n[2] = 0;
+    return [p, outwards(n, p, Math.min(1.7, Math.max(-1.7, p[0])), 0.5), [PART.body, c.s, j, between(0.42, 1, smooth(0.12, 0.72, p[1]))]];
+  }));
+  const us = [...steps(0, 1, Math.max(1, Math.round(level.along / 7))), ...steps(1, 10, level.along).slice(1)];
+  const house = us.map((u) => level.over.map((v) => {
+    const p = cabin(u, v);
+    const n = normalOf(cabin, u, v, 0.02, 0.01, 0, 10, 0, 1);
+    if (p[2] < 1e-3) n[2] = 0;
+    return [p, outwards(n, p, Math.min(0.5, Math.max(-0.7, p[0] + 0.3)) - 0.3, 0.8), [PART.cabin, u, v, 1]];
+  }));
   for (const side of [1, -1]) {
     const flip = ([x, y, z]) => [x, y, z * side];
-    const surface = (s, j) => body.across(s)(j);
-    const lists = columns.map((c) => rowsOf(level, c));
-    const rows = columns.map((c, i) => lists[i].map((j) => {
-      const p = surface(c.s, j);
-      const n = normalOf(surface, c.s, j, 0.004, 0.03, 0, WHOLE, 0, LAST);
-      if (p[2] < 1e-3) n[2] = 0;
-      // Outwards is away from a line inside the car.
-      const out = [p[0] - Math.min(1.7, Math.max(-1.7, p[0])), p[1] - 0.5, p[2]];
-      const turn = n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0 ? -1 : 1;
-      return pile.point(flip(p), flip(n.map((v) => v * turn)), [PART.body, c.s, j, between(0.42, 1, smooth(0.12, 0.72, p[1]))]);
-    }));
-    pile.grid(rows, (i, k) => {
+    const put = ([p, n, tag]) => pile.point(flip(p), flip(n), tag);
+    pile.grid(shell.map((row) => row.map(put)), (i, k) => {
       const [a, b] = [columns[i].s, columns[i + 1].s];
       if (deep && a >= WHOLE - RECESS.half - 1e-6 && k >= holeFrom && k < holeTo) return false;
       const [x] = surface((a + b) / 2, LAST);
@@ -272,16 +278,7 @@ export function carBody(quality) {
     }
 
     // The cabin.
-    const us = [...steps(0, 1, Math.max(1, Math.round(level.along / 7))), ...steps(1, 10, level.along).slice(1)];
-    const house = us.map((u) => level.over.map((v) => {
-      const p = cabin(u, v);
-      const n = normalOf(cabin, u, v, 0.02, 0.01, 0, 10, 0, 1);
-      if (p[2] < 1e-3) n[2] = 0;
-      const out = [p[0] + 0.3 - Math.min(0.5, Math.max(-0.7, p[0] + 0.3)), p[1] - 0.8, p[2]];
-      const turn = n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0 ? -1 : 1;
-      return pile.point(flip(p), flip(n.map((e) => e * turn)), [PART.cabin, u, v, 1]);
-    }));
-    pile.grid(house);
+    pile.grid(house.map((row) => row.map(put)));
 
     // The mirrors.
     if (quality) {

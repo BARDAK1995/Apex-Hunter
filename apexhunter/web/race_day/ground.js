@@ -4,20 +4,12 @@ import { AIR_GLSL } from "./light.js";
 
 export const FINE = matchMedia("(min-width: 900px)").matches && !matchMedia("(pointer: coarse)").matches; // A PC gets larger textures and finer shapes.
 export const LIGHTS = 2; // The two chosen cars carry headlights that light the ground and the cones.
+export const REACH = 6000; // The ground ends this many metres from the origin, and the camera sees as far.
 const [FRONT, REAR, HALF_TRACK] = [1.506, -1.369, 0.79]; // Where the wheels are, seen from the middle of the car.
 
-/** Paint a texture once with the graphics card. */
-function baked(renderer, width, height, fragmentShader, options) {
-  const target = new THREE.WebGLRenderTarget(width, height, { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, anisotropy: FINE ? 8 : 4, ...options });
-  const material = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, vertexShader: "varying vec2 k; void main(){ k = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }", fragmentShader });
-  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
-  renderer.setRenderTarget(target);
-  renderer.render(new THREE.Scene().add(quad), new THREE.Camera());
-  renderer.setRenderTarget(null);
-  quad.geometry.dispose();
-  material.dispose();
-  return target.texture;
-}
+/** A texture that the graphics card paints. */
+const paintable = (width, height, options) => new THREE.WebGLRenderTarget(width, height, { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, anisotropy: FINE ? 8 : 4, ...options });
+const EYE = new THREE.Camera(); // It looks at a texture straight from the front, so the corners of a shape go from -1 to 1 over it.
 
 /** A tile of stones that repeats. Red is the brightness of the stones, green is a soft mottling, blue and alpha are the slope of the surface. */
 const TILE = `
@@ -68,67 +60,63 @@ function frameOf(event) {
   return { ax, az, x: u * ax - v * az, z: u * az + v * ax, long: (u1 - u0) / 2, wide: (v1 - v0) / 2 };
 }
 
-/** The rubber of all wheels of all runs. A tyre that carries and slides more leaves more. Red is the rubber and green is the lane that all cars have swept. */
-function wearOf(renderer, event, frame) {
-  const [long, wide] = [frame.long + 16, frame.wide + 10];
-  const width = Math.min(renderer.capabilities.maxTextureSize, FINE ? 8192 : 4096);
-  const height = Math.min(width, Math.round(width * wide / long));
-  const [position, across, strength, index] = [[], [], [], []];
-  const local = (x, z) => [((x - frame.x) * frame.ax + (z - frame.z) * frame.az) / long, ((z - frame.z) * frame.ax - (x - frame.x) * frame.az) / wide];
-  const share = 1.7 / Math.sqrt(event.tracks.length + 1);
-  for (const { x, z, h, replay } of event.tracks) {
-    for (const [axle, side, half] of [[FRONT, -1, 0.115], [FRONT, 1, 0.115], [REAR, -1, 0.115], [REAR, 1, 0.115], [0, 0, 2.6]]) {
-      let last = null;
+const RUBBER = {
+  depthTest: false, depthWrite: false, side: THREE.DoubleSide, transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneMinusDstColorFactor, blendDst: THREE.OneFactor,
+  vertexShader: "attribute float across; attribute vec2 strength; varying float a; varying vec2 s; void main(){ a = across; s = strength; gl_Position = vec4(position.xy, 0.0, 1.0); }",
+  fragmentShader: "varying float a; varying vec2 s; void main(){ float e = abs(a); gl_FragColor = vec4(s.x * smoothstep(1.0, .72, e) * (.72 + .28 * e), s.y * pow(1.0 - e * e, 1.5), 0.0, 1.0); }",
+};
+const TYRES = [[FRONT, -1, 0.115], [FRONT, 1, 0.115], [REAR, -1, 0.115], [REAR, 1, 0.115], [0, 0, 2.6]]; // The place, the side and half of the width. The last one is the lane of the whole car.
+const STRIP = [-2, -1, 0, -1, 1, 0]; // The two triangles between the last two corners and the next two.
+
+/**
+ * The rubber of all wheels of all runs, as ribbons on a texture that reaches `long` and `wide` metres to each side of the middle.
+ * A tyre that carries and slides more leaves more. Red is the rubber and green is the lane that all cars have swept.
+ */
+function rubberOf(tracks, frame, long, wide) {
+  const room = tracks.reduce((n, { x }) => n + x.length, 0) * TYRES.length * 2;
+  const [position, across, strength, index] = [new Float32Array(room * 3), new Float32Array(room), new Float32Array(room * 2), new Uint32Array(room * 3)];
+  const share = 1.7 / Math.sqrt(tracks.length + 1);
+  let [corners, used] = [0, 0]; // How many corners there are, and how many numbers of the index.
+  for (const { x, z, h, replay: { lat_g, lon_g } } of tracks) {
+    const [sin, cos, load] = [0, 1, 2].map(() => new Float64Array(x.length)); // All tyres of a car share them.
+    for (let i = 0; i < x.length; i++) { sin[i] = Math.sin(h[i]); cos[i] = Math.cos(h[i]); load[i] = Math.min(1.3, Math.sqrt(lat_g[i] ** 2 + lon_g[i] ** 2)); }
+    for (const [axle, side, half] of TYRES) {
+      let [lastX, lastZ] = [Infinity, Infinity];
       for (let i = 0; i < x.length; i++) {
-        const [s, c] = [Math.sin(h[i]), Math.cos(h[i])];
-        const at = [x[i] + s * axle + c * side * HALF_TRACK, z[i] - c * axle + s * side * HALF_TRACK];
-        if (last && Math.hypot(at[0] - last[0], at[1] - last[1]) < 0.12) continue;
-        const [lat, lon] = [replay.lat_g[i], replay.lon_g[i]];
-        const work = Math.min(1.3, Math.hypot(lat, lon)) * Math.max(0.2, 1 - 0.55 * lat * side) * (axle > 0 ? 1 - 0.3 * lon : 1 + 0.3 * lon);
+        const s = sin[i], c = cos[i], atX = x[i] + s * axle + c * side * HALF_TRACK, atZ = z[i] - c * axle + s * side * HALF_TRACK;
+        if ((atX - lastX) ** 2 + (atZ - lastZ) ** 2 < 0.12 ** 2) continue;
+        const work = load[i] * Math.max(0.2, 1 - 0.55 * lat_g[i] * side) * (axle > 0 ? 1 - 0.3 * lon_g[i] : 1 + 0.3 * lon_g[i]);
         const dark = side ? Math.min(0.8, share * (0.05 + 0.42 * work * work)) : 0.5 * share;
-        const n = position.length / 2;
-        for (const edge of [-1, 1]) {
-          position.push(...local(at[0] + c * half * edge, at[1] + s * half * edge));
-          across.push(edge);
-          strength.push(side ? dark : 0, side ? 0 : dark);
+        if (lastX < Infinity) for (let k = 0; k < 6; k++) index[used++] = corners + STRIP[k];
+        for (let edge = -1; edge < 2; edge += 2) {
+          const dx = atX + c * half * edge - frame.x, dz = atZ + s * half * edge - frame.z;
+          position[corners * 3] = (dx * frame.ax + dz * frame.az) / long;
+          position[corners * 3 + 1] = (dz * frame.ax - dx * frame.az) / wide;
+          across[corners] = edge;
+          strength[corners * 2 + (side ? 0 : 1)] = dark;
+          corners++;
         }
-        if (last) index.push(n - 2, n - 1, n, n - 1, n + 1, n);
-        last = at;
+        lastX = atX; lastZ = atZ;
       }
     }
   }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.BufferAttribute(Float32Array.from({ length: position.length / 2 * 3 }, (_, i) => (i % 3 < 2 ? position[Math.floor(i / 3) * 2 + i % 3] : 0)), 3));
-  g.setAttribute("across", new THREE.Float32BufferAttribute(across, 1));
-  g.setAttribute("strength", new THREE.Float32BufferAttribute(strength, 2));
-  g.setIndex(index);
-  const material = new THREE.ShaderMaterial({
-    depthTest: false, depthWrite: false, side: THREE.DoubleSide, transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneMinusDstColorFactor, blendDst: THREE.OneFactor,
-    vertexShader: "attribute float across; attribute vec2 strength; varying float a; varying vec2 s; void main(){ a = across; s = strength; gl_Position = vec4(position.xy, 0.0, 1.0); }",
-    fragmentShader: "varying float a; varying vec2 s; void main(){ float e = abs(a); gl_FragColor = vec4(s.x * smoothstep(1.0, .72, e) * (.72 + .28 * e), s.y * pow(1.0 - e * e, 1.5), 0.0, 1.0); }",
-  });
-  const target = new THREE.WebGLRenderTarget(width, height, { format: THREE.RGFormat, depthBuffer: false, samples: 4, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, anisotropy: FINE ? 8 : 4 });
-  const mesh = new THREE.Mesh(g, material);
-  mesh.frustumCulled = false;
-  renderer.setRenderTarget(target);
-  renderer.setClearColor(0x000000, 0);
-  renderer.clear();
-  renderer.render(new THREE.Scene().add(mesh), new THREE.Camera());
-  renderer.setRenderTarget(null);
-  g.dispose();
-  material.dispose();
-  return { target, long, wide };
+  const g = new THREE.BufferGeometry().setIndex(new THREE.BufferAttribute(index.subarray(0, used), 1));
+  for (const [name, list, n] of [["position", position, 3], ["across", across, 1], ["strength", strength, 2]]) g.setAttribute(name, new THREE.BufferAttribute(list.subarray(0, corners * n), n));
+  return g;
 }
 
-/** The light of the headlights on a point at `p` (x, z). */
+/** The light of the headlights on a point at `p` (x, z). Outside of the borders it is 0, or so weak that no picture shows it. */
 export const HEADLIGHTS = `
 uniform vec4 uLamp[${LIGHTS}];
 uniform vec4 uLampColor[${LIGHTS}];
 float beam(vec4 lamp, vec2 p) {
-  vec2 to = p - lamp.xy;
+  vec2 to = p - lamp.xy; float light = 0.0;
   float along = dot(to, lamp.zw), across = dot(to, vec2(-lamp.w, lamp.z)), spread = .55 + max(along, 0.0) * .34;
-  float side = exp(-pow(abs(across) / spread, 2.4)), twin = .82 + .18 * cos(clamp(across / spread, -1.0, 1.0) * 5.2);
-  return smoothstep(-.1, 1.7, along) * side * twin * 26.0 / (26.0 + along * along * .16) * smoothstep(46.0, 16.0, along);
+  if (along > -.1 && along < 46.0 && abs(across) < 3.6 * spread) {
+    float side = exp(-pow(abs(across) / spread, 2.4)), twin = .82 + .18 * cos(clamp(across / spread, -1.0, 1.0) * 5.2);
+    light = smoothstep(-.1, 1.7, along) * side * twin * 26.0 / (26.0 + along * along * .16) * smoothstep(46.0, 16.0, along);
+  }
+  return light;
 }`;
 
 const GROUND = `
@@ -144,7 +132,7 @@ float join(float a, float b, float k) { float h = max(k - abs(a - b), 0.0) / k; 
 void main() {
   vec3 to = cameraPosition - vP; float far = length(to); vec3 v = to / far; vec2 p = vP.xz;
   vec2 q = vec2(dot(p - uFrame.zw, uFrame.xy), dot(p - uFrame.zw, vec2(-uFrame.y, uFrame.x)));
-  vec2 px = fwidth(q) + 1e-4; float pixel = max(px.x, px.y);
+  vec2 qx = dFdx(q), qy = dFdy(q), px = abs(qx) + abs(qy) + 1e-4; float pixel = max(px.x, px.y);
   vec4 a = texture2D(uTile, p / 2.3), b = texture2D(uTile, p.yx / 14.0 + .37), m = texture2D(uTile, p / 83.0), l = texture2D(uTile, p.yx / 420.0 + .2);
   float L = uCourse.x, W = uCourse.y + 12.0; // Half of the length of the course and half of the width of the runway.
 
@@ -156,49 +144,57 @@ void main() {
   float edge = join(join(join(runway, link, 26.0), taxi, 26.0), apron, 20.0) + (b.g - .5) * .5 * smoothstep(1.0, .1, pixel);
   float grass = 1.0 - inside(edge, max(pixel, .12));
 
-  // The slabs. Each one has its own tone, and a few were laid later.
-  vec2 size = vec2(7.5, 6.1), cell = floor(q / size), in_ = (fract(q / size) - .5) * size;
-  float seen = 1.0 - smoothstep(.8, 3.2, pixel);
-  float one = hash(cell), later = step(.94, hash(cell + 7.3));
-  float tone = 1.0 + ((one - .5) * .15 - later * .17) * seen;
-  tone *= 1.0 + (hash(vec2(floor(q.y / 12.2), 3.0)) - .5) * .10 * (1.0 - smoothstep(2.0, 7.0, px.y));
-  tone *= (.76 + .48 * m.g) * (.80 + .40 * l.g) * (.88 + .24 * b.g) * (.84 + .38 * b.r) * (.42 + 1.36 * a.r);
-  // Long streaks where aircraft have touched down for years.
-  float streak = texture2D(uTile, vec2(q.x / 260.0, q.y / 11.0)).g * .5 + texture2D(uTile, vec2(q.x / 170.0, q.y / 4.7 + .3)).g * .5;
-  tone *= 1.0 - .42 * smoothstep(.42, .72, streak) * smoothstep(W * .75, W * .2, abs(q.y)) * (1.0 - smoothstep(1.0, 4.0, px.y));
-  vec3 stone = vec3(.121, .118, .113) * tone * mix(vec3(1.03, 1.0, .96), vec3(.98, 1.0, 1.02), l.g);
-
-  // Joints with tar, and cracks that somebody has sealed.
+  // The joints of the slabs. They also take a little shine from the grass.
+  vec2 size = vec2(7.5, 6.1), in_ = (fract(q / size) - .5) * size;
   float wander = (b.g - .5) * .05;
   float joint = max(line(size.y * .5 - abs(in_.y) + wander, .017, px.y), line(size.x * .5 - abs(in_.x) + wander, .014, px.x)) * .85;
-  float bay = q.x / 27.0, k = floor(bay);
-  float seam = (fract(bay) - .5) * 27.0 + (textureLod(uTile, vec2(q.y / 71.0, k * .173 + .05), 3.0).g - .5) * 6.0 + wander * 4.0;
-  float tar = line(seam, .022 + .05 * m.g * b.g, px.x) * step(.30, hash(vec2(k, 11.0)));
-  float row = q.y / 15.0, r = floor(row);
-  float crack = (fract(row) - .5) * 15.0 + (textureLod(uTile, vec2(q.x / 97.0, r * .31 + .4), 3.0).g - .5) * 6.0 + wander * 4.0;
-  tar = max(tar, line(crack, .020 + .04 * m.g * b.g, px.y) * step(.42, hash(vec2(r, 5.0))) * smoothstep(.40, .47, texture2D(uTile, vec2(q.x / 160.0, r * .17)).g));
-  stone = mix(stone, vec3(.020, .021, .023), max(joint * .8, tar * .94));
 
-  // Old white paint. The edges of the runway, the bars at its beginning, and two wide blocks.
-  float paint = line(abs(q.y) - W + 3.2, .45, px.y) * inside(runway + 2.4, 1.0);
-  float bars = q.x + L + 52.0;
-  float bar = line(abs(fract(q.y / 3.8) - .5) * 3.8, .85, px.y) * inside(abs(bars - 15.0) - 15.0, px.x) * inside(abs(abs(q.y) - W * .5 - .6) - W * .5 + 7.5, px.y);
-  float block = inside(box(vec2(q.x + L - 72.0, abs(q.y) - 10.5), vec2(23.0, 3.4)), max(px.x, px.y));
-  float worn = smoothstep(.20, .62, b.r * .52 + a.r * .30 + (m.g - .5) * .7 + (b.g - .5) * .5) * (1.0 - .45 * smoothstep(.40, .66, streak));
-  paint = max(paint, max(bar, block * .80)) * mix(.06, .80, worn) * (1.0 - .8 * max(joint, tar));
-  stone = mix(stone, vec3(.50, .50, .475) * (.62 + .7 * a.r), paint);
-
-  // The rubber of the day.
+  // Long streaks where aircraft have touched down for years, and the rubber of the day. To read a texture the graphics card compares neighbours, so both stand outside of the branches.
+  float streak = texture2D(uTile, vec2(q.x / 260.0, q.y / 11.0)).g * .5 + texture2D(uTile, vec2(q.x / 170.0, q.y / 4.7 + .3)).g * .5;
   vec2 at = vec2(q.x / uCourse.z, q.y / uCourse.w) * .5 + .5;
   vec2 wear = all(lessThan(abs(at - .5), vec2(.5))) ? texture2D(uWear, at).rg : vec2(0.0);
   float rubber = clamp(wear.x * (.55 + .9 * a.r), 0.0, 1.0);
-  stone *= (1.0 - .82 * rubber) * (1.0 - .15 * wear.y);
 
-  // Dry grass of the late season, cut in stripes along the runway.
-  float cut = clamp(sin(q.y * .21) * 5.0, -1.0, 1.0) * (1.0 - smoothstep(2.0, 6.0, px.y)) * smoothstep(150.0, 60.0, edge);
-  vec3 field = mix(vec3(.074, .088, .034), vec3(.122, .114, .055), smoothstep(.25, .75, m.g * .5 + l.g * .5)) * (1.0 + .085 * cut) * (.74 + .52 * b.r) * (.60 + .80 * a.r) * (.80 + .40 * b.g);
-  field = mix(vec3(.135, .115, .085) * (.6 + .8 * a.r), field, smoothstep(.05, .75, edge + (a.g - .5) * .5)); // Bare earth beside the pavement.
-  vec3 skin = mix(stone, field, grass);
+  vec3 skin = vec3(0.0);
+  if (edge < 2.0 * pixel + .6) { // The pavement and two pixels around it, so that a stone and its neighbours always take the same way.
+    // The slabs. Each one has its own tone, and a few were laid later.
+    vec2 cell = floor(q / size);
+    float seen = 1.0 - smoothstep(.8, 3.2, pixel);
+    float one = hash(cell), later = step(.94, hash(cell + 7.3));
+    float tone = 1.0 + ((one - .5) * .15 - later * .17) * seen;
+    tone *= 1.0 + (hash(vec2(floor(q.y / 12.2), 3.0)) - .5) * .10 * (1.0 - smoothstep(2.0, 7.0, px.y));
+    tone *= (.76 + .48 * m.g) * (.80 + .40 * l.g) * (.88 + .24 * b.g) * (.84 + .38 * b.r) * (.42 + 1.36 * a.r);
+    tone *= 1.0 - .42 * smoothstep(.42, .72, streak) * smoothstep(W * .75, W * .2, abs(q.y)) * (1.0 - smoothstep(1.0, 4.0, px.y));
+    skin = vec3(.121, .118, .113) * tone * mix(vec3(1.03, 1.0, .96), vec3(.98, 1.0, 1.02), l.g);
+
+    // The tar in the joints, and cracks that somebody has sealed.
+    float bay = q.x / 27.0, k = floor(bay);
+    float seam = (fract(bay) - .5) * 27.0 + (textureLod(uTile, vec2(q.y / 71.0, k * .173 + .05), 3.0).g - .5) * 6.0 + wander * 4.0;
+    float tar = line(seam, .022 + .05 * m.g * b.g, px.x) * step(.30, hash(vec2(k, 11.0)));
+    float row = q.y / 15.0, r = floor(row);
+    float crack = (fract(row) - .5) * 15.0 + (textureLod(uTile, vec2(q.x / 97.0, r * .31 + .4), 3.0).g - .5) * 6.0 + wander * 4.0;
+    float sealed = line(crack, .020 + .04 * m.g * b.g, px.y) * step(.42, hash(vec2(r, 5.0)));
+    if (sealed > 0.0) tar = max(tar, sealed * smoothstep(.40, .47, textureGrad(uTile, vec2(q.x / 160.0, r * .17), vec2(qx.x / 160.0, 0.0), vec2(qy.x / 160.0, 0.0)).g));
+    skin = mix(skin, vec3(.020, .021, .023), max(joint * .8, tar * .94));
+
+    // Old white paint. The edges of the runway, the bars at its beginning, and two wide blocks.
+    float paint = line(abs(q.y) - W + 3.2, .45, px.y) * inside(runway + 2.4, 1.0);
+    float bars = q.x + L + 52.0;
+    float bar = line(abs(fract(q.y / 3.8) - .5) * 3.8, .85, px.y) * inside(abs(bars - 15.0) - 15.0, px.x) * inside(abs(abs(q.y) - W * .5 - .6) - W * .5 + 7.5, px.y);
+    float block = inside(box(vec2(q.x + L - 72.0, abs(q.y) - 10.5), vec2(23.0, 3.4)), max(px.x, px.y));
+    float worn = smoothstep(.20, .62, b.r * .52 + a.r * .30 + (m.g - .5) * .7 + (b.g - .5) * .5) * (1.0 - .45 * smoothstep(.40, .66, streak));
+    paint = max(paint, max(bar, block * .80)) * mix(.06, .80, worn) * (1.0 - .8 * max(joint, tar));
+    skin = mix(skin, vec3(.50, .50, .475) * (.62 + .7 * a.r), paint);
+
+    skin *= (1.0 - .82 * rubber) * (1.0 - .15 * wear.y);
+  }
+  if (grass > 0.0) {
+    // Dry grass of the late season, cut in stripes along the runway.
+    float cut = clamp(sin(q.y * .21) * 5.0, -1.0, 1.0) * (1.0 - smoothstep(2.0, 6.0, px.y)) * smoothstep(150.0, 60.0, edge);
+    vec3 field = mix(vec3(.074, .088, .034), vec3(.122, .114, .055), smoothstep(.25, .75, m.g * .5 + l.g * .5)) * (1.0 + .085 * cut) * (.74 + .52 * b.r) * (.60 + .80 * a.r) * (.80 + .40 * b.g);
+    field = mix(vec3(.135, .115, .085) * (.6 + .8 * a.r), field, smoothstep(.05, .75, edge + (a.g - .5) * .5)); // Bare earth beside the pavement.
+    skin = mix(skin, field, grass);
+  }
 
   // Light. The low sun shows every stone.
   float near = 1.0 - smoothstep(.02, .30, pixel);
@@ -213,14 +209,17 @@ void main() {
   vec3 bounce = reflect(-v, normalize(vec3(slope.x * .3, 1.0, slope.y * .3)));
   c += skyLight(bounce, .10 + .12 * (1.0 - damp)) * (.05 + .95 * flat_) * gloss * mix(.45, 1.0, smoothstep(.0, .05, bounce.y)); // The woods hide the lowest part of the sky.
   c += uSunLight * pow(max(dot(bounce, uSun), 0.0), 26.0) * gloss * .5;
-  if (uMirrored > .004) {
+  if (uMirrored > .004 && grass < 1.0) {
     vec2 uv = vec2(1.0 - gl_FragCoord.x / uPixels.x, gl_FragCoord.y / uPixels.y);
     vec2 shake = (a.ba - .5) * vec2(.05, .12) * mix(1.0, .4, damp) * smoothstep(150.0, 10.0, far);
     float smear = mix(.045, .020, damp), blur = log2(smear * float(textureSize(uMirror, 0).y) * .6); // Three soft pictures above each other are one long smear.
     vec3 s = textureLod(uMirror, uv + shake, blur).rgb * .40 + textureLod(uMirror, uv + shake + vec2(0.0, smear), blur).rgb * .32 + textureLod(uMirror, uv + shake - vec2(0.0, smear * .8), blur).rgb * .28;
     c += s * s * sqrt(s) * (.08 + .62 * flat_) * mix(.35, 1.0, damp) * uMirrored * (1.0 - grass);
   }
-  for (int i = 0; i < ${LIGHTS}; i++) c += uLampColor[i].rgb * beam(uLamp[i], p) * uLampColor[i].a * uNight * skin * (1.5 + 1.3 * a.r);
+  for (int i = 0; i < ${LIGHTS}; i++) {
+    float on = uLampColor[i].a * uNight;
+    if (on > 0.0) c += uLampColor[i].rgb * on * beam(uLamp[i], p) * skin * (1.5 + 1.3 * a.r);
+  }
 
   // Air between the eye and the ground.
   c = mix(c, uAir, 1.0 - exp(-pow(far / 3600.0, 1.7)));
@@ -230,11 +229,13 @@ void main() {
 export class Ground {
   constructor(renderer, shared) {
     this.renderer = renderer;
+    this.tile = paintable(FINE ? 1024 : 512, FINE ? 1024 : 512, { wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping });
+    this.rubber = new THREE.ShaderMaterial(RUBBER);
     this.uniforms = {
-      ...shared, uTile: { value: baked(renderer, FINE ? 1024 : 512, FINE ? 1024 : 512, TILE) }, uWear: { value: null },
+      ...shared, uTile: { value: this.tile.texture }, uWear: { value: null },
       uFrame: { value: new THREE.Vector4(1, 0, 0, 0) }, uCourse: { value: new THREE.Vector4(200, 34, 1, 1) },
     };
-    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(12000, 12000).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
+    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(2 * REACH, 2 * REACH).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
       uniforms: this.uniforms, depthTest: false, depthWrite: false,
       vertexShader: "varying vec3 vP; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vP = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }",
       fragmentShader: GROUND,
@@ -243,14 +244,36 @@ export class Ground {
     this.mesh.frustumCulled = false;
   }
 
+  /** Prepare the two programs that paint a texture, and paint the stones. */
+  async prepare() {
+    const stones = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, vertexShader: "varying vec2 k; void main(){ k = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }", fragmentShader: TILE });
+    const square = new THREE.PlaneGeometry(2, 2).deleteAttribute("normal"); // The rubber has no normals either, and a program depends on that.
+    await Promise.all([stones, this.rubber].map((material) => this.renderer.compileAsync(new THREE.Mesh(square, material), EYE)));
+    this.#paint(this.tile, square, stones);
+    stones.dispose();
+  }
+
+  #paint(target, shape, material) {
+    const mesh = new THREE.Mesh(shape, material);
+    mesh.frustumCulled = false;
+    this.renderer.setRenderTarget(target);
+    this.renderer.render(mesh, EYE);
+    this.renderer.setRenderTarget(null);
+    shape.dispose();
+  }
+
   /** Lay the runway under an event. */
   setEvent(event) {
-    const frame = this.frame = frameOf(event);
-    this.wear?.target.dispose();
-    this.wear = wearOf(this.renderer, event, frame);
-    this.uniforms.uWear.value = this.wear.target.texture;
-    this.uniforms.uFrame.value.set(frame.ax, frame.az, frame.x, frame.z);
-    this.uniforms.uCourse.value.set(frame.long, frame.wide, this.wear.long, this.wear.wide);
+    const { uniforms, renderer } = this;
+    const frame = frameOf(event);
+    const [long, wide] = [frame.long + 16, frame.wide + 10];
+    const width = Math.min(renderer.capabilities.maxTextureSize, FINE ? 8192 : 4096);
+    this.wear?.dispose();
+    this.wear = paintable(width, Math.min(width, Math.round(width * wide / long)), { format: THREE.RGFormat, samples: 4 });
+    this.#paint(this.wear, rubberOf(event.tracks, frame, long, wide), this.rubber);
+    uniforms.uWear.value = this.wear.texture;
+    uniforms.uFrame.value.set(frame.ax, frame.az, frame.x, frame.z);
+    uniforms.uCourse.value.set(frame.long, frame.wide, long, wide);
     return frame;
   }
 }
