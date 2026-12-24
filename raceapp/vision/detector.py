@@ -6,7 +6,6 @@ import hashlib
 import json
 import subprocess
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
@@ -98,74 +97,6 @@ def _stream_scan_video_slice(
         consume=lambda frame: detect_cones_in_frame(frame, camera=camera),
     )
     return [{"pts_s": round(pts, 5), "boxes": boxes} for pts, boxes in samples]
-
-
-def extract_foe_pairs(
-    video_path: Path,
-    timestamps_s: list[float],
-    width: int = 640,
-    height: int = 415,
-    max_pairs: int = 10,
-) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Decode short 2-frame pairs (step=2 native frames, ~55 ms) at straight-driving timestamps in parallel."""
-    if not video_path.is_file() or not timestamps_s:
-        return []
-    ff = get_ffmpeg_exe()
-    # Pick well-spaced timestamps
-    chosen = list(timestamps_s)
-    if len(chosen) > max_pairs:
-        idx = np.linspace(0, len(chosen) - 1, max_pairs).round().astype(int)
-        chosen = [chosen[i] for i in idx]
-
-    frame_bytes = width * height
-
-    def _decode_one(ts: float) -> tuple[np.ndarray, np.ndarray] | None:
-        seek = max(0.0, float(ts) - 0.8)
-        vf = f"select='gte(t,{ts:.4f})',scale={width}:{height}:flags=fast_bilinear"
-        cmd = [
-            ff,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-threads",
-            "1",
-            "-ss",
-            f"{seek:.4f}",
-            "-copyts",
-            "-i",
-            str(video_path),
-            "-an",
-            "-sn",
-            "-vf",
-            vf,
-            "-frames:v",
-            "2",
-            "-fps_mode",
-            "passthrough",
-            "-pix_fmt",
-            "gray",
-            "-f",
-            "rawvideo",
-            "-",
-        ]
-        try:
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8)
-            raw = res.stdout
-            if len(raw) >= 2 * frame_bytes:
-                g0 = np.frombuffer(raw[:frame_bytes], np.uint8).reshape(height, width).copy()
-                g1 = np.frombuffer(raw[frame_bytes : 2 * frame_bytes], np.uint8).reshape(height, width).copy()
-                return (g0, g1)
-        except Exception:
-            return None
-        return None
-
-    workers = min(6, max(1, len(chosen)))
-    if workers <= 1:
-        res_list = [_decode_one(ts) for ts in chosen]
-    else:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            res_list = list(pool.map(_decode_one, chosen))
-    return [p for p in res_list if p is not None]
 
 
 def _split_touching_double(sub_mask: np.ndarray, x0: int, y0: int, bw: int, bh: int) -> list[tuple[int, int, int, int]] | None:
@@ -329,9 +260,6 @@ def detect_cones_in_frame(bgr: np.ndarray, camera: str = "front") -> list[dict[s
                     if pw > 1.75 * ph and tw > 0.85 * bw_bot and ph > 0.06 * h:
                         continue
 
-            a_mean = float(A[py : py + ph, px : px + pw][part_mask].mean())
-            orange_score = float(np.clip((a_mean - 135.0) / 45.0, 0.1, 1.0))
-
             raw_blobs.append(
                 {
                     "cx": float(cx),
@@ -346,7 +274,6 @@ def detect_cones_in_frame(bgr: np.ndarray, camera: str = "front") -> list[dict[s
                     "has_pointer": bool(has_pointer),
                     "pointer_img_dir": int(pointer_img_dir),
                     "near_pair": bool(was_split),
-                    "orange_score": orange_score,
                 }
             )
 
@@ -383,7 +310,6 @@ def detect_cones_in_frame(bgr: np.ndarray, camera: str = "front") -> list[dict[s
                     if b["pointer_img_dir"] != 0 and m["pointer_img_dir"] == 0:
                         m["pointer_img_dir"] = b["pointer_img_dir"]
                     m["near_pair"] = m["near_pair"] or b["near_pair"]
-                    m["orange_score"] = max(m["orange_score"], b["orange_score"])
                     attached = True
                     break
         if not attached:
@@ -484,18 +410,13 @@ def detect_cones_in_frame(bgr: np.ndarray, camera: str = "front") -> list[dict[s
                     round(float(m["x1"] * inv_w), 4),
                     round(float(m["v_foot"] * inv_h), 4),
                 ],
-                "area": int(m["area"]),
                 "is_pointer": bool(m["is_pointer"]),
                 "has_pointer": bool(m["has_pointer"]),
                 "pointer_img_dir": int(m["pointer_img_dir"]),
                 "near_pair": bool(m["near_pair"]),
-                "orange_score": round(float(m["orange_score"]), 3),
             }
         )
     return out
-
-
-FOE_CACHE_VERSION = "foe_v1"
 
 
 def _clip_cache_key(
@@ -509,66 +430,6 @@ def _clip_cache_key(
 ) -> str:
     payload = f"{DETECTOR_VERSION}|{relpath}|{stat_size}|{stat_mtime_ns}|{camera}|{w}x{h}|s{stride}"
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:20]
-
-
-def _foe_cache_path(cache_dir: Path, relpath: str, stat_size: int, stat_mtime_ns: int) -> Path:
-    payload = f"{FOE_CACHE_VERSION}|{relpath}|{stat_size}|{stat_mtime_ns}"
-    key = hashlib.sha1(payload.encode("utf-8")).hexdigest()[:20]
-    return cache_dir / f"foe_{key}.json"
-
-
-def load_cached_foe(
-    event_dir: Path,
-    relpath: str,
-    cache_dir: Path | None,
-) -> tuple[bool, tuple[float, float, int] | None]:
-    """Return (cache_hit, foe_tuple_or_None) for a front clip keyed by (relpath, size, mtime_ns)."""
-    if cache_dir is None:
-        return False, None
-    video_path = (event_dir / relpath).resolve()
-    if not video_path.is_file():
-        return False, None
-    st = video_path.stat()
-    cpath = _foe_cache_path(cache_dir, relpath, st.st_size, st.st_mtime_ns)
-    if not cpath.is_file():
-        return False, None
-    try:
-        data = json.loads(cpath.read_text(encoding="utf-8"))
-        val = data.get("foe")
-        if val is None:
-            return True, None
-        if isinstance(val, list) and len(val) == 3:
-            return True, (float(val[0]), float(val[1]), int(val[2]))
-    except Exception:
-        return False, None
-    return False, None
-
-
-def save_cached_foe(
-    event_dir: Path,
-    relpath: str,
-    cache_dir: Path | None,
-    foe_prior: tuple[float, float, int] | None,
-) -> None:
-    """Persist computed FOE prior for a front clip atomically in vision_cache/."""
-    if cache_dir is None:
-        return
-    video_path = (event_dir / relpath).resolve()
-    if not video_path.is_file():
-        return
-    st = video_path.stat()
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    cpath = _foe_cache_path(cache_dir, relpath, st.st_size, st.st_mtime_ns)
-    tmp = cpath.with_suffix(f".{threading.get_ident()}.tmp")
-    payload = {
-        "version": FOE_CACHE_VERSION,
-        "foe": None if foe_prior is None else [round(float(foe_prior[0]), 6), round(float(foe_prior[1]), 6), int(foe_prior[2])],
-    }
-    try:
-        tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-        tmp.replace(cpath)
-    except Exception:
-        tmp.unlink(missing_ok=True)
 
 
 def scan_clip_interval(

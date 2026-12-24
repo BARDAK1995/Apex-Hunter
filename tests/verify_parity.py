@@ -78,7 +78,7 @@ def build(source: Path, out: Path, names: list[str]) -> None:
             shutil.copytree(event / "configs", dst / "configs")
         result = run_pipeline(dst)
         print(event.name, len(clips), "clips", json.dumps(result["stage_timings_s"]), flush=True)
-        if result["degraded"] or result["warnings"]:
+        if result["warnings"]:
             raise SystemExit(f"{event.name} finished with warnings. {result['warnings']}")
     (out / "build.json").write_text(json.dumps({
         **origin, "python": sys.version,

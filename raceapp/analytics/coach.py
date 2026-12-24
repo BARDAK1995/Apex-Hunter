@@ -25,7 +25,6 @@ def _item(
     headline: str,
     detail: str,
     focus_m: float,
-    metrics: dict[str, Any],
 ) -> dict[str, Any]:
     return {
         "rank": 0,
@@ -39,7 +38,6 @@ def _item(
         "headline": headline,
         "detail": detail,
         "focus_m": round(float(focus_m), 1),
-        "metrics": metrics,
     }
 
 
@@ -50,8 +48,8 @@ def generate_coaching(
     optimal_summary: dict[str, Any],
     grip_envelope: dict[str, float],
     best_clean_run_id: str | None,
-) -> list[dict[str, Any]]:
-    """Generate per-segment, per-run, and event-level prioritized coaching insights."""
+) -> None:
+    """Give every segment and every run its ranked coaching items."""
     by_id = {r["id"]: r for r in runs_data}
     purple_map = optimal_summary.get("best_run_by_segment") or {}
     event_peak_brake = float(grip_envelope.get("peak_brake_g") or 1.0)
@@ -89,7 +87,6 @@ def generate_coaching(
                             f"(max lateral deviation {sm.get('max_abs_offset_m') or 0.0:.1f} m). Excluded from purple optimal & target recipes."
                         ),
                         focus_m=sm.get("apex_m") or seg["start_m"],
-                        metrics={"path_length_m": sm["path_length_m"], "max_abs_offset_m": sm.get("max_abs_offset_m")},
                     )
                 ]
                 sm["coaching"][0]["rank"] = 1
@@ -140,14 +137,6 @@ def generate_coaching(
                                 f"(peak decel {rbz['peak_decel_g']:.2f}g vs {ref_bz['peak_decel_g']:.2f}g)."
                             ),
                             focus_m=rbz["brake_start_m"],
-                            metrics={
-                                "early_m": round(early_m, 1),
-                                "brake_start_m": rbz["brake_start_m"],
-                                "ref_brake_start_m": ref_bz["brake_start_m"],
-                                "peak_decel_g": rbz["peak_decel_g"],
-                                "ref_peak_decel_g": ref_bz["peak_decel_g"],
-                                "dt_loss_s": round(dt_loss, 3),
-                            },
                         )
                     )
                 elif early_m <= -2.5 and dv_exit <= -1.2:
@@ -168,12 +157,6 @@ def generate_coaching(
                                 f"Brake slightly earlier to rotate cleanly and get back to throttle sooner."
                             ),
                             focus_m=rbz["brake_start_m"],
-                            metrics={
-                                "late_m": round(abs(early_m), 1),
-                                "exit_mph": sm["exit_mph"],
-                                "ref_exit_mph": rm["exit_mph"],
-                                "dt_loss_s": round(dt_loss, 3),
-                            },
                         )
                     )
                 elif ref_bz["trail_brake_dist_m"] >= 6.0 and rbz["trail_brake_dist_m"] <= ref_bz["trail_brake_dist_m"] - 4.0:
@@ -193,10 +176,6 @@ def generate_coaching(
                                 f"loads the front tires for sharper rotation."
                             ),
                             focus_m=rbz["brake_release_m"] or seg["start_m"],
-                            metrics={
-                                "trail_brake_dist_m": rbz["trail_brake_dist_m"],
-                                "ref_trail_brake_dist_m": ref_bz["trail_brake_dist_m"],
-                            },
                         )
                     )
 
@@ -219,7 +198,6 @@ def generate_coaching(
                             f"Check approach speed and steering before comparing braking zones."
                         ),
                         focus_m=rbz["brake_start_m"],
-                        metrics={"peak_decel_g": rbz["peak_decel_g"], "event_peak_brake_g": event_peak_brake},
                     )
                 )
 
@@ -272,15 +250,6 @@ def generate_coaching(
                             headline=headline,
                             detail=f"Vs {ref_label}: " + "; ".join(extra_parts) + ". " + advice,
                             focus_m=sm["throttle_90_m"] or (seg["start_m"] if is_straight_like else apex_m),
-                            metrics={
-                                "exit_mph": sm["exit_mph"],
-                                "ref_exit_mph": rm["exit_mph"],
-                                "full_throttle_pct": sm["full_throttle_pct"],
-                                "ref_full_throttle_pct": rm["full_throttle_pct"],
-                                "throttle_90_m": sm["throttle_90_m"],
-                                "ref_throttle_90_m": rm["throttle_90_m"],
-                                "dt_loss_s": round(dt_loss, 3),
-                            },
                         )
                     )
 
@@ -302,7 +271,6 @@ def generate_coaching(
                             f"Check whether the pause coincides with a direction change or delayed pickup."
                         ),
                         focus_m=apex_m,
-                        metrics={"coast_s": sm["coast_s"]},
                     )
                 )
 
@@ -325,7 +293,6 @@ def generate_coaching(
                             f"side (cone {sm['nearest_cone_id'] or 'nearby'}). Check the side and rear footage before scoring."
                         ),
                         focus_m=apex_m,
-                        metrics={"min_clearance_m": clr_m, "cone_id": sm["nearest_cone_id"]},
                     )
                 )
             if sm["apex_inside_room_m"] is not None and sm["apex_inside_room_m"] >= 0.55 and seg["type"] != "straight":
@@ -347,7 +314,6 @@ def generate_coaching(
                             f"Compare that margin in the side footage with your line into the next element."
                         ),
                         focus_m=apex_m,
-                        metrics={"apex_inside_room_m": room, "apex_m": apex_m},
                     )
                 )
             elif seg["subtype"] == "slalom" and sm["min_clearance_m"] is not None and sm["min_clearance_m"] >= 0.65:
@@ -368,7 +334,6 @@ def generate_coaching(
                             f"Use both repeaters to check whether the car passed each cone on the intended side."
                         ),
                         focus_m=apex_m,
-                        metrics={"min_clearance_m": room},
                     )
                 )
 
@@ -393,11 +358,6 @@ def generate_coaching(
                                 f"(distance cost {dt_d:+.2f}s, speed difference {dt_v:+.2f}s, net {dt_loss:+.2f}s)."
                             ),
                             focus_m=apex_m,
-                            metrics={
-                                "extra_path_m": round(d_len, 2),
-                                "dt_from_distance_s": round(dt_d, 4),
-                                "dt_from_speed_s": round(dt_v, 4),
-                            },
                         )
                     )
 
@@ -428,13 +388,6 @@ def generate_coaching(
                                 f"{grip_note}. Compare the entry line and brake release before judging apex speed."
                             ),
                             focus_m=apex_m,
-                            metrics={
-                                "apex_mph": sm["apex_mph"],
-                                "ref_apex_mph": rm["apex_mph"],
-                                "sustained_08s_g": s_g,
-                                "ref_sustained_08s_g": r_g,
-                                "dt_loss_s": round(dt_loss, 3),
-                            },
                         )
                     )
 
@@ -458,7 +411,6 @@ def generate_coaching(
                             "A transient can also cause this difference."
                         ),
                         focus_m=apex_m,
-                        metrics={"understeer_p90_deg": us, "peak_steer_deg": sm["peak_steer_deg"]},
                     )
                 )
 
@@ -478,7 +430,6 @@ def generate_coaching(
                             f"Look further ahead to the exit gate and hold one decisive steering arc."
                         ),
                         focus_m=apex_m,
-                        metrics={"steer_reversals": sm["steer_reversals"]},
                     )
                 )
 
@@ -499,7 +450,6 @@ def generate_coaching(
                             f"(entry {sm['entry_mph']:.1f} -> apex {sm['apex_mph']:.1f} -> exit {sm['exit_mph']:.1f} mph)."
                         ),
                         focus_m=apex_m,
-                        metrics={"traction_util_pct": sm["traction_util_pct"], "p98_g": event_p98_g},
                     )
                 )
 
@@ -563,60 +513,16 @@ def generate_coaching(
                             f"full throttle {target['full_throttle_pct']:.0f}%. Compare video & traces to test an earlier throttle pickup."
                         ),
                         focus_m=target["apex_m"] or target["start_m"],
-                        metrics={"split_s": target["split_s"], "peak_lat_g": target["peak_lat_g"]},
                     )
                 )
                 dedup_run[0]["rank"] = 1
         r["coaching"] = dedup_run
-
-    # Build Session-Level Coaching Summary ("Top Fixes for Next Heat")
-    # Prioritize the driver's best clean run (how to beat their PB!) + latest run + top session gains
-    focus_runs: list[dict[str, Any]] = []
-    if best_clean_run_id and best_clean_run_id in by_id:
-        focus_runs.append(by_id[best_clean_run_id])
-    eligible_ordered = [r for r in runs_data if r["eligible"] and not r["is_partial"]]
-    if eligible_ordered and eligible_ordered[-1]["id"] not in {fr["id"] for fr in focus_runs}:
-        focus_runs.append(eligible_ordered[-1])
-
-    pool: list[dict[str, Any]] = []
-    for fr in focus_runs:
-        for it in fr["coaching"]:
-            copy_it = dict(it)
-            copy_it["run_label"] = fr["label"]
-            pool.append(copy_it)
-    # If focus runs had fewer than 3 distinct segment items, enrich from other eligible runs
-    if len({x["segment_id"] for x in pool}) < 3:
-        seen_fr = {fr["id"] for fr in focus_runs}
-        for r in reversed(eligible_ordered):
-            if r["id"] in seen_fr:
-                continue
-            for it in r["coaching"]:
-                if (it["split_gap_s"] or 0.0) >= 0.05 or it["severity"] == "high":
-                    copy_it = dict(it)
-                    copy_it["run_label"] = r["label"]
-                    pool.append(copy_it)
-
-    pool.sort(key=lambda x: ((x["split_gap_s"] or 0.0), sev_rank.get(x["severity"], 0)), reverse=True)
-
-    summary: list[dict[str, Any]] = []
-    seen_seg: set[str] = set()
-    for it in pool:
-        if it["segment_id"] in seen_seg:
-            continue
-        seen_seg.add(it["segment_id"])
-        it["rank"] = len(summary) + 1
-        summary.append(it)
-        if len(summary) >= 5:
-            break
-    return summary
 
 
 def build_heat_playbook(
     runs_data: list[dict[str, Any]],
     segments: list[dict[str, Any]],
     event_braking_zones: list[dict[str, Any]],
-    optimal_summary: dict[str, Any],
-    best_clean_run_id: str | None,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """Rank every course segment by race-day Consequence (time swing + exit spillover) and build driver Playbook.
 
@@ -779,7 +685,6 @@ def build_heat_playbook(
         # Per-run breakdown on this segment (chronological previous-run delta + vs-best delta!)
         per_run: dict[str, dict[str, Any]] = {}
         best_split = best_seg_r["segments"][i]["split_s"]
-        best_pair_val = pair_map.get(coupled_winner_r["id"]) if use_coupled else None
         prev_r_seen: dict[str, Any] | None = None
 
         for r in runs_data:
@@ -789,9 +694,6 @@ def build_heat_playbook(
                     "split_s": None,
                     "delta_vs_best_s": None,
                     "delta_vs_prev_s": None,
-                    "prev_run_id": prev_r_seen["id"] if prev_r_seen else None,
-                    "prev_run_label": prev_r_seen["label"] if prev_r_seen else None,
-                    "coupled_delta_s": None,
                     "entry_mph": None,
                     "apex_mph": None,
                     "exit_mph": None,
@@ -802,9 +704,6 @@ def build_heat_playbook(
             sp = float(rm_seg["split_s"])
             d_best = round(sp - best_split, 4)
             d_prev = round(sp - float(prev_r_seen["segments"][i]["split_s"]), 4) if prev_r_seen is not None else None
-            c_delta = None
-            if best_pair_val is not None and coupled_next_seg is not None and eligible_segment(r["segments"][i + 1]):
-                c_delta = round((sp + float(r["segments"][i + 1]["split_s"])) - best_pair_val, 4)
 
             if r["id"] == best_seg_r["id"]:
                 note = "Purple best split!"
@@ -821,9 +720,6 @@ def build_heat_playbook(
                 "split_s": round(sp, 4),
                 "delta_vs_best_s": d_best,
                 "delta_vs_prev_s": d_prev,
-                "prev_run_id": prev_r_seen["id"] if prev_r_seen else None,
-                "prev_run_label": prev_r_seen["label"] if prev_r_seen else None,
-                "coupled_delta_s": c_delta,
                 "entry_mph": rm_seg["entry_mph"],
                 "apex_mph": rm_seg["apex_mph"],
                 "exit_mph": rm_seg["exit_mph"],
@@ -844,29 +740,16 @@ def build_heat_playbook(
                 "end_m": seg["end_m"],
                 "consequence_s": consequence_s,
                 "split_spread_s": split_spread_s,
-                "coupled_swing_s": coupled_swing_s,
-                "coupled_next_segment_id": coupled_next_seg["id"] if (use_coupled and coupled_next_seg) else None,
-                "coupled_next_segment_name": coupled_next_seg["name"] if (use_coupled and coupled_next_seg) else None,
                 "strategy_tag": tag,
                 "prescription": prescription,
                 "why": why,
                 "target_recipe": {
                     "source_run_id": win_r["id"],
                     "source_run_label": win_r["label"],
-                    "comparison_run_id": slow_r["id"] if len(cands) >= 2 else None,
-                    "best_run_id": best_seg_r["id"],
-                    "best_run_label": best_seg_r["label"],
-                    "best_split_s": round(best_split, 4),
-                    "worst_split_s": round(float(worst_seg_r["segments"][i]["split_s"]), 4),
                     "entry_mph": wm["entry_mph"],
                     "apex_mph": wm["apex_mph"],
                     "exit_mph": wm["exit_mph"],
-                    "brake_m": round(float(w_brk_m), 1) if w_brk_m is not None else None,
                     "apex_room_m": wm.get("apex_inside_room_m"),
-                    "path_length_m": wm.get("path_length_m"),
-                    "full_throttle_pct": wm.get("full_throttle_pct"),
-                    "coupled_winner_run_id": coupled_winner_r["id"],
-                    "coupled_winner_label": coupled_winner_r["label"],
                 },
                 "per_run": per_run,
             }
@@ -883,13 +766,11 @@ def build_heat_playbook(
     # Build per-run playbook_delta summaries (so each run instantly knows gain/loss vs previous & best!)
     per_run_deltas: dict[str, dict[str, Any]] = {}
     prev_full: dict[str, Any] | None = None
-    best_r = next((r for r in runs_data if r["id"] == best_clean_run_id), None)
 
     for r in runs_data:
         rid = r["id"]
         prev_deltas = []
         best_deltas = []
-        top_conseq = []
         for entry in entries:
             pr = entry["per_run"].get(rid)
             if not pr or pr["split_s"] is None:
@@ -898,21 +779,6 @@ def build_heat_playbook(
                 prev_deltas.append((pr["delta_vs_prev_s"], entry, pr))
             if pr["delta_vs_best_s"] is not None:
                 best_deltas.append((pr["delta_vs_best_s"], entry, pr))
-            if len(top_conseq) < 3:
-                top_conseq.append(
-                    {
-                        "rank": entry["rank"],
-                        "segment_id": entry["segment_id"],
-                        "segment_name": entry["segment_name"],
-                        "consequence_s": entry["consequence_s"],
-                        "delta_vs_best_s": pr["delta_vs_best_s"],
-                        "delta_vs_prev_s": pr["delta_vs_prev_s"],
-                        "coupled_delta_s": pr["coupled_delta_s"],
-                        "strategy_tag": entry["strategy_tag"],
-                        "prescription": entry["prescription"],
-                        "status_note": pr["status_note"],
-                    }
-                )
 
         biggest_gain = None
         biggest_loss = None
@@ -951,21 +817,13 @@ def build_heat_playbook(
             if (prev_full is not None and not r["is_partial"] and r["telemetry_time_s"] is not None and prev_full["telemetry_time_s"] is not None)
             else None
         )
-        total_vs_best = (
-            round(float(r["telemetry_time_s"]) - float(best_r["telemetry_time_s"]), 4)
-            if (best_r is not None and not r["is_partial"] and r["telemetry_time_s"] is not None and best_r["telemetry_time_s"] is not None)
-            else None
-        )
 
         per_run_deltas[rid] = {
-            "prev_run_id": prev_full["id"] if prev_full else None,
             "prev_run_label": prev_full["label"] if prev_full else None,
             "total_vs_prev_s": total_vs_prev,
-            "total_vs_best_s": total_vs_best,
             "biggest_gain_vs_prev": biggest_gain,
             "biggest_loss_vs_prev": biggest_loss,
             "biggest_opportunity_vs_best": biggest_opp,
-            "top_consequential": top_conseq,
         }
         if r["eligible"]:
             prev_full = r

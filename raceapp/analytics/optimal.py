@@ -43,42 +43,27 @@ def compute_theoretical_optimal(
             all_covered = False
             purple_runs_per_seg.append(None)
             seg["purple_run_id"] = None
-            seg["purple_run_label"] = None
             seg["purple_time_s"] = None
-            seg["best_run_time_s"] = None
             by_segment.append(
                 {
                     "segment_id": seg["id"],
-                    "segment_name": seg["name"],
                     "run_id": None,
-                    "run_label": None,
-                    "split_s": None,
-                    "best_run_split_s": None,
-                    "gain_vs_best_s": None,
                     "entry_mph": None,
                     "exit_mph": None,
-                    "next_purple_entry_mph": None,
-                    "boundary_speed_gap_mph": None,
                     "boundary_tradeoff_flag": False,
-                    "boundary_note": None,
                 }
             )
             continue
 
         winner = min(cands, key=lambda r: r["segments"][i]["split_s"])
         wm = winner["segments"][i]
-        bm = best_run["segments"][i] if best_run is not None else None
-        best_split = bm["split_s"] if bm and eligible_segment(bm) else None
-        gain_vs_best = round(best_split - wm["split_s"], 4) if best_split is not None else None
 
         total_purple_s += wm["split_s"]
         best_run_by_segment[seg["id"]] = winner["id"]
         purple_runs_per_seg.append(winner)
 
         seg["purple_run_id"] = winner["id"]
-        seg["purple_run_label"] = winner["label"]
         seg["purple_time_s"] = round(wm["split_s"], 4)
-        seg["best_run_time_s"] = round(best_split, 4) if best_split is not None else None
 
         # Annotate delta_vs_purple_s on every run
         for r in runs_data:
@@ -89,18 +74,10 @@ def compute_theoretical_optimal(
         by_segment.append(
             {
                 "segment_id": seg["id"],
-                "segment_name": seg["name"],
                 "run_id": winner["id"],
-                "run_label": winner["label"],
-                "split_s": round(wm["split_s"], 4),
-                "best_run_split_s": round(best_split, 4) if best_split is not None else None,
-                "gain_vs_best_s": gain_vs_best,
                 "entry_mph": wm["entry_mph"],
                 "exit_mph": wm["exit_mph"],
-                "next_purple_entry_mph": None,
-                "boundary_speed_gap_mph": None,
                 "boundary_tradeoff_flag": False,
-                "boundary_note": None,
             }
         )
 
@@ -110,45 +87,8 @@ def compute_theoretical_optimal(
         nxt = by_segment[i + 1]
         if cur["run_id"] and nxt["run_id"] and cur["exit_mph"] is not None and nxt["entry_mph"] is not None:
             gap = round(nxt["entry_mph"] - cur["exit_mph"], 1)
-            cur["next_purple_entry_mph"] = nxt["entry_mph"]
-            cur["boundary_speed_gap_mph"] = gap
             if cur["run_id"] != nxt["run_id"] and gap > 2.0:
                 cur["boundary_tradeoff_flag"] = True
-                cur["boundary_note"] = (
-                    f"{nxt['run_label']} entered {nxt['segment_name']} +{gap:.1f} mph faster than "
-                    f"{cur['run_label']} exited {cur['segment_name']} — check exit-priority tradeoff."
-                )
-
-    # Coupled pair optimal (corner + following segment) to catch entry-vs-exit compromise corners
-    coupled_pairs: list[dict[str, Any]] = []
-    for i in range(len(segments) - 1):
-        s_cur, s_nxt = segments[i], segments[i + 1]
-        if s_cur["type"] == "straight":
-            continue
-        pair_cands = [
-            r for r in eligible
-            if eligible_segment(r["segments"][i]) and eligible_segment(r["segments"][i+1])
-        ]
-        if not pair_cands:
-            continue
-        best_pair_r = min(pair_cands, key=lambda r: r["segments"][i]["split_s"] + r["segments"][i + 1]["split_s"])
-        pair_time = best_pair_r["segments"][i]["split_s"] + best_pair_r["segments"][i + 1]["split_s"]
-        p_sum = (
-            (by_segment[i]["split_s"] + by_segment[i + 1]["split_s"])
-            if (by_segment[i]["split_s"] is not None and by_segment[i + 1]["split_s"] is not None)
-            else None
-        )
-        coupled_pairs.append(
-            {
-                "segment_ids": [s_cur["id"], s_nxt["id"]],
-                "label": f"{s_cur['name']} -> {s_nxt['name']}",
-                "best_single_run_id": best_pair_r["id"],
-                "best_single_run_label": best_pair_r["label"],
-                "best_pair_time_s": round(pair_time, 4),
-                "purple_pair_sum_s": round(p_sum, 4) if p_sum is not None else None,
-                "tradeoff_gap_s": round(pair_time - p_sum, 4) if p_sum is not None else None,
-            }
-        )
 
     best_clean_time = best_run["telemetry_time_s"] if best_run is not None else None
     purple_time = round(total_purple_s, 4) if (all_covered and total_purple_s > 0.0) else None
@@ -167,7 +107,6 @@ def compute_theoretical_optimal(
         "potential_gain_s": potential_gain,
         "best_run_by_segment": best_run_by_segment,
         "by_segment": by_segment,
-        "coupled_pairs": coupled_pairs,
     }
 
     # Build virtual runs/_optimal.json stitched along the 1 m course grid
@@ -178,8 +117,8 @@ def compute_theoretical_optimal(
     m = len(s_grid)
     float_keys = (
         "x", "y", "heading_deg", "speed_mps", "speed_mph", "lat_g", "lon_g", "combined_g",
-        "throttle_pct", "brake", "steer_deg", "curvature_1pm", "radius_m",
-        "understeer_deg", "line_offset_m", "path_extra_m",
+        "throttle_pct", "brake", "steer_deg", "curvature_1pm",
+        "understeer_deg", "line_offset_m",
         "clearance_left_m", "clearance_right_m", "clearance_min_m",
     )
     stitched: dict[str, np.ndarray] = {k: np.full(m, np.nan, dtype=np.float64) for k in float_keys}
@@ -257,7 +196,6 @@ def compute_theoretical_optimal(
                 env_xy.append([round(rv * math.cos(th), 3), round(rv * math.sin(th), 3)])
 
     peak_mph_o = float(np.nanmax(stitched["speed_mph"])) if np.any(np.isfinite(stitched["speed_mph"])) else 0.0
-    avg_mph_o = float(np.nanmean(stitched["speed_mph"])) if np.any(np.isfinite(stitched["speed_mph"])) else 0.0
 
     opt_run_doc: dict[str, Any] = {
         "id": "_optimal",
@@ -271,7 +209,6 @@ def compute_theoretical_optimal(
             "best_clean_time_s": best_clean_time,
             "potential_gain_s": potential_gain,
             "peak_mph": round(peak_mph_o, 1),
-            "avg_mph": round(avg_mph_o, 1),
             "peak_lat_g": round(float(np.max(np.abs(lat_o))), 3) if len(lat_o) else 0.0,
             "peak_brake_g": round(float(max(0.0, -np.min(lon_o))), 3) if len(lon_o) else 0.0,
             "peak_combined_g": round(float(np.max(comb_o)), 3) if len(comb_o) else 0.0,
@@ -294,10 +231,8 @@ def compute_theoretical_optimal(
             "brake_state": stitched_state,
             "steer_deg": round_series(stitched["steer_deg"], 1),
             "curvature_1pm": round_series(stitched["curvature_1pm"], 5),
-            "radius_m": round_series(stitched["radius_m"], 1),
             "understeer_deg": round_series(stitched["understeer_deg"], 1),
             "line_offset_m": round_series(stitched["line_offset_m"], 3),
-            "path_extra_m": round_series(stitched["path_extra_m"], 3),
             "clearance_left_m": round_series(stitched["clearance_left_m"], 3),
             "clearance_right_m": round_series(stitched["clearance_right_m"], 3),
             "clearance_min_m": round_series(stitched["clearance_min_m"], 3),
@@ -312,15 +247,12 @@ def compute_theoretical_optimal(
         "braking_zones": [],
         "gg_stats": {
             "peak_combined_g": round(float(np.max(comb_o)), 3) if len(comb_o) else 0.0,
-            "p95_combined_g": round(float(np.percentile(comb_o, 95.0)), 3) if len(comb_o) else 0.0,
             "peak_lat_left_g": round(float(max(0.0, -np.min(lat_o))), 3) if len(lat_o) else 0.0,
             "peak_lat_right_g": round(float(max(0.0, np.max(lat_o))), 3) if len(lat_o) else 0.0,
             "peak_brake_g": round(float(max(0.0, -np.min(lon_o))), 3) if len(lon_o) else 0.0,
             "peak_accel_g": round(float(max(0.0, np.max(lon_o))), 3) if len(lon_o) else 0.0,
-            "sustained_g": round(float(np.percentile(comb_o, 90.0)), 3) if len(comb_o) else 0.0,
             "traction_util_pct": best_run["gg_stats"]["traction_util_pct"] if best_run else 0.0,
             "trail_brake_pct": best_run["gg_stats"]["trail_brake_pct"] if best_run else 0.0,
-            "quadrants_pct": best_run["gg_stats"]["quadrants_pct"] if best_run else {},
             "envelope_xy": env_xy,
         },
         "tightest_passes": [],

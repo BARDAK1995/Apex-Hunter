@@ -101,12 +101,10 @@ def _compute_run_wot_power(
 
 def compute_session_trends(
     runs_data: list[dict[str, Any]],
-    bundle_runs: list[dict[str, Any]],
     event_grip_envelope: dict[str, float] | None,
 ) -> dict[str, Any]:
     """Compare observed use of the car. Pace, line and surface can all change the index."""
     empty_out: dict[str, Any] = {
-        "vehicle_mass_kg": VEHICLE_MASS_KG,
         "heat_break_min": HEAT_BREAK_MIN,
         "peak_grip_run_id": None,
         "peak_grip_label": None,
@@ -129,8 +127,6 @@ def compute_session_trends(
     ]
     sight_thresh_s = (min(clean_complete_times) * 1.10) if len(clean_complete_times) >= 4 else None
 
-    bundle_by_id = {br["id"]: br for br in (bundle_runs or [])}
-
     rows: list[dict[str, Any]] = []
     prev_ts: float | None = None
     cur_heat = 1
@@ -139,7 +135,6 @@ def compute_session_trends(
         rid = r["id"]
         sig = r["_sig"]
         proj = r["_proj"]
-        br = bundle_by_id.get(rid, r)
 
         # Wall-clock spacing & automatic heat detection
         wall_ts = _parse_run_wall_ts(r.get("start_wall_iso"), r.get("clock"))
@@ -234,7 +229,7 @@ def compute_session_trends(
                 "heat": cur_heat,
                 "cooldown_min": round(cooldown_min, 1) if cooldown_min is not None else None,
                 "telemetry_time_s": round(float(telem_t), 3) if telem_t is not None else None,
-                "official_time_s": br.get("official_time_s"),
+                "official_time_s": r.get("official_time_s"),
                 "is_best": bool(r.get("is_best", False)),
                 "is_sight_lap": is_sight,
                 "off_course": off_course,
@@ -287,11 +282,7 @@ def compute_session_trends(
             index = sum(weight * row[key] / medians[key] for key, weight in LOAD_WEIGHTS.items())
             row["grip_index"] = round(100 * index, 1)
 
-    result["baseline"] = {
-        "run_ids": [r["run_id"] for r in baseline],
-        "component_medians": medians,
-        "weights": LOAD_WEIGHTS,
-    }
+    result["baseline"] = {"run_ids": [r["run_id"] for r in baseline]}
     peak = max(baseline, key=lambda row: (row["grip_index"], row["is_best"]))
     result.update(
         peak_grip_run_id=peak["run_id"], peak_grip_label=peak["label"], peak_grip_index=peak["grip_index"]

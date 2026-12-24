@@ -381,7 +381,6 @@ def build_offline_export_html(event_dir: Path) -> Path:
 
     snapshot = {
         "offline": True,
-        "exported_at": datetime.now(timezone.utc).isoformat(),
         "event_id": event_dir.name,
         "event_name": event_dir.name,
         "bundle": bundle,
@@ -606,7 +605,7 @@ class RaceAppRequestHandler(BaseHTTPRequestHandler):
             raise ValueError(f"The event {event_dir.name} exists already. Select it in the list.")
         for folder in ("raw", "configs", "processed"):
             (event_dir / folder).mkdir(parents=True, exist_ok=True)
-        atomic_write_json(event_dir / "configs" / "event.json", {"name": name, "date": datetime.now().date().isoformat()})
+        atomic_write_json(event_dir / "configs" / "event.json", {"date": datetime.now().date().isoformat()})
         self.send_json({"ok": True, "id": event_dir.name, "name": event_dir.name}, status=201)
 
     def _get_bundle(self, event: str) -> None:
@@ -615,7 +614,7 @@ class RaceAppRequestHandler(BaseHTTPRequestHandler):
             bundle, _ = read_analysis(event_dir)
         except FileNotFoundError:
             self.send_json({"event_id": event_dir.name, "name": event_dir.name, "status": "unprocessed", "runs": [],
-                            "cones": [], "segments": [], "coaching_summary": [], "issues": []})
+                            "cones": [], "segments": [], "issues": []})
             return
         bundle["local_media"] = _local_media(event_dir, bundle)
         bundle["last_run_timings"] = _read_config(event_dir / "processed" / "raceapp" / "last_run_timings.json")

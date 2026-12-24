@@ -166,11 +166,11 @@ let tableIsOld = false; // The driver was in the run table when newer data came.
 /** Show the runs. A browser saves a changed field when its row goes, so the fields and buttons stay while the driver is in the table. */
 function renderRunsMatrix() {
   const tbody = document.getElementById("runsMatrixBody");
-  const showAll = document.getElementById("chkShowWarmups").checked;
+  const showAll = document.getElementById("chkShowPartials").checked;
   const runs = (state.bundle?.runs || []).filter((r) => showAll || (r.activity_type || "race") === "race");
   const fresh = document.createElement("tbody");
   const none = state.bundle?.runs.length
-    ? "This event has only warm-ups or partial runs. Tick Show warm-ups / partials to see them."
+    ? "This event has only partial runs. Tick Show partial runs to see them."
     : noRunReason() || "No runs detected yet. Upload TeslaCam footage and click Process Event.";
   fresh.innerHTML = runs.map(runRow).join("")
     || `<tr><td colspan="14" style="text-align:center;color:var(--ink-muted);padding:18px">${esc(none)}</td></tr>`;
@@ -1352,7 +1352,7 @@ export function initPaddockView() {
   const tbody = document.getElementById("runsMatrixBody");
   // The next element gets the focus only after this event.
   tbody.addEventListener("focusout", () => setTimeout(() => { if (tableIsOld) renderRunsMatrix(); }));
-  document.getElementById("chkShowWarmups")?.addEventListener("change", renderRunsMatrix);
+  document.getElementById("chkShowPartials")?.addEventListener("change", renderRunsMatrix);
   document.getElementById("btnExportCsv")?.addEventListener("click", exportRunsCsv);
 
   document.getElementById("passClose").addEventListener("click", closePassReview);

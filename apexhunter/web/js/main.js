@@ -134,7 +134,6 @@ function renderRunSelectors() {
       r.is_partial ? "partial" : null,
       r.suspected_off_course ? "Check line" : null,
       r.excluded ? "excluded" : null,
-      r.activity_type === "warmup_slalom" ? "warm-up" : null,
     ]
       .filter(Boolean)
       .join(" ");

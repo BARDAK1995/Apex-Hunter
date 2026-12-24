@@ -191,7 +191,7 @@ class Events(Server):
     def test_a_new_event_takes_only_a_name(self):
         self.ok("POST", "/api/events", {"name": "Race 1", "location": "Airfield", "date": "2001-01-01"})
         saved = json.loads((self.workspace / "Race 1" / "configs" / "event.json").read_bytes())
-        self.assertEqual((set(saved), saved["name"]), ({"name", "date"}, "Race 1"))
+        self.assertEqual(set(saved), {"date"})
         self.assertNotEqual(saved["date"], "2001-01-01")
 
     def test_the_newest_event_comes_first(self):

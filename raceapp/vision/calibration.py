@@ -5,7 +5,6 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-import cv2
 import numpy as np
 from scipy.optimize import least_squares
 
@@ -241,78 +240,6 @@ def is_car_body_pixel(camera, un, vn):
     return np.zeros_like(un,dtype=bool)
 
 
-def estimate_front_foe(frame_pairs: list[tuple[np.ndarray, np.ndarray]]) -> tuple[float, float, int] | None:
-    """Estimate zero-load optical center / horizon (u0_n, vh0_n) from straight-driving optical flow.
-
-    Estimates FOE independently per frame pair (rejecting any residual yaw/turning frames)
-    and returns the median (u0_n, vh0_n, total_inliers) across clean straight pairs.
-    """
-    if not frame_pairs:
-        return None
-    h, w = frame_pairs[0][0].shape[:2]
-
-    lk_opts = dict(
-        winSize=(21, 21),
-        maxLevel=3,
-        criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.02),
-    )
-
-    pair_foes: list[tuple[float, float, int]] = []
-    for g0, g1 in frame_pairs[:16]:
-        y1, y2 = int(0.46 * h), int(0.84 * h)
-        x1, x2 = int(0.06 * w), int(0.94 * w)
-        roi = g0[y1:y2, x1:x2]
-        pts = cv2.goodFeaturesToTrack(roi, maxCorners=140, qualityLevel=0.015, minDistance=14, blockSize=5)
-        if pts is None or len(pts) < 14:
-            continue
-        p0 = pts[:, 0, :] + np.array([x1, y1], dtype=np.float32)
-        p1, st1, _ = cv2.calcOpticalFlowPyrLK(g0, g1, p0, None, **lk_opts)
-        pb, st2, _ = cv2.calcOpticalFlowPyrLK(g1, g0, p1, None, **lk_opts)
-        ok = (st1.ravel() == 1) & (st2.ravel() == 1) & (np.linalg.norm(pb - p0, axis=1) < 0.9)
-        if ok.sum() < 12:
-            continue
-        P = p0[ok].astype(float)
-        D = (p1[ok] - p0[ok]).astype(float)
-        mag = np.linalg.norm(D, axis=1)
-        use = (mag > 1.8) & (mag < 0.14 * w) & (D[:, 1] > 0.25)
-        if use.sum() < 10:
-            continue
-        P = P[use]
-        D = D[use]
-        mag = mag[use]
-        N = np.column_stack([-D[:, 1] / mag, D[:, 0] / mag])
-        rhs = np.sum(N * P, axis=1)
-
-        foe = np.array([0.5 * w, 0.49 * h], dtype=float)
-        ok_fit = True
-        for _ in range(8):
-            resid = np.abs(N @ foe - rhs)
-            expanding = np.sum((P - foe) * D, axis=1) > 0
-            weights = np.where(expanding, 1.0 / np.maximum(2.5, resid), 0.0)
-            if np.count_nonzero(weights > 0) < 10:
-                ok_fit = False
-                break
-            W_sqrt = np.sqrt(weights)
-            sol, _, _, _ = np.linalg.lstsq(N * W_sqrt[:, None], rhs * W_sqrt, rcond=None)
-            foe = sol
-        if not ok_fit:
-            continue
-        inliers = int(np.sum((np.abs(N @ foe - rhs) < 8.0) & (np.sum((P - foe) * D, axis=1) > 0)))
-        u0_n = float(foe[0] / w)
-        vh0_n = float(foe[1] / h)
-        if inliers >= 10 and inliers >= 0.55 * len(P) and 0.42 <= u0_n <= 0.58 and 0.42 <= vh0_n <= 0.56:
-            pair_foes.append((u0_n, vh0_n, inliers))
-
-    if not pair_foes:
-        return None
-    u0_med = float(np.median([x[0] for x in pair_foes]))
-    vh0_med = float(np.median([x[1] for x in pair_foes]))
-    tot_in = int(sum(x[2] for x in pair_foes))
-    if not (0.44 <= u0_med <= 0.56 and 0.42 <= vh0_med <= 0.56):
-        return None
-    return u0_med, vh0_med, tot_in
-
-
 def _build_local_odometry(traj: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Build smooth continuous local odometry (x_odom, y_odom) per sample without GPS jumps."""
     t = traj["t_s"]
@@ -452,13 +379,11 @@ def _track_drift_m(tr,model,mirror_lateral=False,car_only=False):
 
 def calibrate_front_camera(
     run_samples: dict[str, list[dict[str, Any]]],
-    foe_prior: tuple[float, float, int] | None = None,
 ) -> tuple[FrontGroundModel, dict[str, Any]]:
     """Refine only camera mounting parameters using near, stationary tracks.
 
     Keep alternating runs completely out of the fit. Evaluate both models
-    on the exact same frozen tracks. The focus of expansion is reported as
-    a diagnostic, since it shifts with lateral velocity.
+    on the exact same frozen tracks.
     """
     prior = FrontGroundModel()
     ids = sorted(run_samples)
@@ -480,8 +405,6 @@ def calibrate_front_camera(
         "heldout_drift_median_m": round(float(np.median(held_drifts)), 3) if held_drifts else None,
         "mirrored_drift_median_m": round(float(np.median(mirrored)), 3) if mirrored else None,
         "car_only_drift_median_m": round(float(np.median(car_only)), 3) if car_only else None,
-        "foe_uv": None if foe_prior is None else [round(foe_prior[0], 4), round(foe_prior[1], 4)],
-        "foe_inliers": 0 if foe_prior is None else int(foe_prior[2]),
     }
     return model, qa
 

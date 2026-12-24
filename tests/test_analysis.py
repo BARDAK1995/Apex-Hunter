@@ -328,12 +328,12 @@ class Comparisons(unittest.TestCase):
             eligible=False,
             telemetry_time_s=2.5,
         )
-        empty = compute_session_trends([r], [], {})
+        empty = compute_session_trends([r], {})
         self.assertIsNone(empty["peak_grip_run_id"])
         self.assertIsNone(empty["runs"][0]["grip_index"])
         r["eligible"] = True
         sparse = {**r, "id": "two", "_sig": {**sig, "lon_g": t * 0}}
-        report = compute_session_trends([r, sparse], [], {})
+        report = compute_session_trends([r, sparse], {})
         self.assertEqual(report["baseline"]["run_ids"], ["one"])
         self.assertEqual(report["runs"][0]["load_state"], "baseline")
         self.assertIsNone(report["runs"][1]["grip_index"])

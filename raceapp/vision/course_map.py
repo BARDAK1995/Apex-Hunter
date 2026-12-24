@@ -184,7 +184,6 @@ def track_run_front_cones(
                 "has_pointer": bool(has_pointer),
                 "pointer_dir_rad": pointer_dir_rad,
                 "is_gate_pair": bool(near_pair_frac >= 0.35),
-                "orange_score": float(np.median([o["orange_score"] for o in tr])),
                 "weight": float(np.sum(weights)),
                 "obs_points": obs_points,
                 "evidence": {

@@ -513,7 +513,6 @@ def extract_mp4_sei(path: Path) -> Dict[str, object]:
         ax_list: List[float] = []
         ay_list: List[float] = []
         az_list: List[float] = []
-        gear_list: List[int] = []
 
         inv_ts = 1.0 / timescale
         mm: Optional[mmap.mmap] = None
@@ -553,7 +552,6 @@ def extract_mp4_sei(path: Path) -> Dict[str, object]:
                     if last_meta is None:
                         continue
                     t_list.append(pts_ticks[i] * inv_ts)
-                    gear_list.append(last_meta[1])
                     seq_list.append(last_meta[2])
                     spd_list.append(last_meta[3])
                     ped_list.append(last_meta[4])
@@ -571,7 +569,6 @@ def extract_mp4_sei(path: Path) -> Dict[str, object]:
                     if meta is None:
                         continue
                     t_list.append(pts_ticks[i] * inv_ts)
-                    gear_list.append(meta[1])
                     seq_list.append(meta[2])
                     spd_list.append(meta[3])
                     ped_list.append(meta[4])
@@ -608,7 +605,6 @@ def extract_mp4_sei(path: Path) -> Dict[str, object]:
                 "ax": empty_f,
                 "ay": empty_f,
                 "az": empty_f,
-                "gear_state": np.empty(0, dtype=np.uint8),
             },
         }
 
@@ -627,7 +623,6 @@ def extract_mp4_sei(path: Path) -> Dict[str, object]:
         "ax": np.asarray(ax_list, dtype=np.float64)[order],
         "ay": np.asarray(ay_list, dtype=np.float64)[order],
         "az": np.asarray(az_list, dtype=np.float64)[order],
-        "gear_state": np.asarray(gear_list, dtype=np.uint8)[order],
     }
 
     return {

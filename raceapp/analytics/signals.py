@@ -14,7 +14,6 @@ DEFAULT_STEER_RATIO = 14.5
 MAX_SAMPLE_GAP_S = 0.15
 G_FILTER_WINDOW_S = 0.25  # Zero-phase centered moving-window average for driver-facing G (~9 samples @ 36 Hz)
 SUSTAINED_LOAD_WINDOW_S = 0.8
-SUSTAINED_BRAKE_WINDOW_S = 0.4
 STEER_YAW_LEAD_S = 0.055  # Empirically measured ~2-frame steering-to-yaw lead at 36 Hz
 
 
@@ -339,7 +338,6 @@ def prepare_run_signals(traj: dict[str, np.ndarray], run_meta: dict[str, Any]) -
         "timed": timed,
         "timing": timing,
         "heading_rad": heading_rad,
-        "course_deg": np.rad2deg(course_rad)%360.,
         "sideslip_deg": np.rad2deg(sideslip),
         "roll_deg": np.rad2deg(traj.get("roll_rad",np.zeros(n))),
         "pitch_deg": np.rad2deg(traj.get("pitch_rad",np.zeros(n))),
@@ -390,9 +388,7 @@ def fit_ackermann_gain(prepared_runs: list[dict[str, Any]]) -> dict[str, float]:
     else:
         k_ack = DEFAULT_STEER_RATIO * WHEELBASE_M * (180.0 / math.pi)
 
-    steer_ratio = k_ack / (WHEELBASE_M * (180.0 / math.pi))
     return {
-        "ackermann_steer_ratio": round(steer_ratio, 2),
         "ackermann_gain_deg_per_1pm": round(k_ack, 1),
     }
 
@@ -578,21 +574,12 @@ def project_run_to_course(
     steer_s = sample_arr(sig["steer_deg"])
     kap_s = sample_arr(sig["kappa"])
     us_s = sample_arr(sig["understeer_deg"])
-    wdist_s = sample_arr(sig["wheel_dist_m"])
 
     # Recompute exact lateral offset from interpolated (x_s, y_s) vs (cx, cy) so filled holes match geometry
     if np.any(valid_mask):
         offset_at_s[valid_mask] = (x_s[valid_mask] - cx[valid_mask]) * nx[valid_mask] + (
             y_s[valid_mask] - cy[valid_mask]
         ) * ny[valid_mask]
-
-    # Cumulative extra distance traveled vs nominal station distance
-    path_extra_s = np.full(m, np.nan, dtype=np.float64)
-    if np.any(valid_mask):
-        first_v = int(np.flatnonzero(valid_mask)[0])
-        path_extra_s[valid_mask] = (wdist_s[valid_mask] - wdist_s[first_v]) - (s_grid[valid_mask] - s_grid[first_v])
-
-    rad_s = np.where(np.isfinite(kap_s) & (np.abs(kap_s) > 0.002), np.clip(1.0 / np.maximum(np.abs(kap_s), 1e-4), 5.0, 500.0), np.nan)
 
     # Brake state enum along distance grid
     brake_state_s: list[str | None] = []
@@ -641,7 +628,6 @@ def project_run_to_course(
         "t_rel": t_at_s - t0_ref,
         "x": x_s,
         "y": y_s,
-        "course_deg": (np.rad2deg(h_s)+sample_arr(sig["sideslip_deg"]))%360.,
         **{k:sample_arr(sig[k]) for k in ("roll_deg","pitch_deg","sideslip_deg","motion_support")},
         "heading_deg": np.where(valid_mask, np.rad2deg(h_s) % 360.0, np.nan),
         "speed_mps": v_s,
@@ -656,10 +642,8 @@ def project_run_to_course(
         "brake_state": brake_state_s,
         "steer_deg": steer_s,
         "curvature_1pm": kap_s,
-        "radius_m": rad_s,
         "understeer_deg": us_s,
         "line_offset_m": offset_at_s,
-        "path_extra_m": path_extra_s,
         "is_gap": is_gap_at_s,
         "s_of_t": s_of_t,
     }

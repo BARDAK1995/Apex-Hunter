@@ -127,7 +127,7 @@ An official count above zero in this file settles the camera flags of that run. 
 
 | File in `<event>/configs/` | Contents |
 | --- | --- |
-| `event.json` | Name and date |
+| `event.json` | Date of an event that is not processed yet |
 | `run_overrides.json` | Your entries from the run table |
 | `next_run_plans.json` | One plan for each run |
 | `course_gates.json` | Gates that you moved |

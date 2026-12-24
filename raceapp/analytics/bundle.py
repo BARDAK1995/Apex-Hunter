@@ -30,7 +30,6 @@ from .results import results_for
 from .segmentation import segment_course
 from .trends import compute_session_trends
 from .signals import (
-    MPH_PER_MPS,
     compute_understeer_proxy,
     fit_ackermann_gain,
     prepare_run_signals,
@@ -115,7 +114,6 @@ def _build_empty_bundle(
         "event_id": event_dir.name,
         "name": ti.get("event_name") or event_dir.name,
         "date": _extract_event_date(ti, []),
-        "origin_latlon": [float(origin.get("lat", 0.0)), float(origin.get("lon", 0.0))],
         "origin": {"lat": float(origin.get("lat", 0.0)), "lon": float(origin.get("lon", 0.0))},
         "primary_camera": ti.get("primary_camera", "front"),
         "camera_sync": ti.get("camera_sync") or {},
@@ -138,14 +136,11 @@ def _build_empty_bundle(
         "corridor": (cone_map or {}).get("corridor"),
         "cones": (cone_map or {}).get("cones") or [],
         "segments": [],
-        "braking_zones": [],
         "runs": [],
-        "other_activities": [],
         "best_clean_run_id": None,
         "theoretical_optimal": None,
         "event_grip_envelope": None,
         "session_trends": None,
-        "coaching_summary": [],
         "heat_playbook": [],
     }
 
@@ -192,9 +187,7 @@ def run_analytics_stage(
     cone_map = current_map(out_dir, runs_manifest)
     cone_slam_qa = runs_manifest.get("cone_slam_qa") if cone_map else None
 
-    all_manifest_runs = runs_manifest.get("runs") or []
-    race_manifest_runs = [r for r in all_manifest_runs if r.get("activity_type") != "warmup_slalom"]
-    warmup_manifest_runs = [r for r in all_manifest_runs if r.get("activity_type") == "warmup_slalom"]
+    race_manifest_runs = runs_manifest["runs"]
 
     if race_manifest_runs and not course_ref.get("s_m"):
         raise ValueError("The course reference is empty despite recorded runs. Reprocess the event.")
@@ -203,13 +196,7 @@ def run_analytics_stage(
         _write_json_atomic(out_dir / "event_bundle.json", empty)
         (runs_out_dir / "_optimal.json").unlink(missing_ok=True)
         emit(100.0, "Analytics finished (no matched course runs).")
-        return {
-            "runs": 0,
-            "segments": 0,
-            "braking_zones": 0,
-            "coaching_items": 0,
-            "elapsed_s": round(time.perf_counter() - t0, 3),
-        }
+        return {"runs": 0, "has_cones": False}
 
     # 1. Load & condition native trajectories
     emit(15.0, f"Conditioning {len(race_manifest_runs)} run trajectories…")
@@ -236,7 +223,6 @@ def run_analytics_stage(
     calibration_runs = [s for rm,s in prepared if not meta_merged[rm["run_id"]]["excluded"]]
     ackermann = fit_ackermann_gain(calibration_runs)
     grip_envelope = compute_event_grip_envelope(calibration_runs, ackermann)
-    grip_envelope["calibration_runs"] = len(calibration_runs)
     g_cap = float(grip_envelope["p98_combined_g"])
     k_ack = float(ackermann["ackermann_gain_deg_per_1pm"])
     for sig in sigs_only:
@@ -282,7 +268,7 @@ def run_analytics_stage(
             )
             for i, seg in enumerate(segments)
         ]
-        run_bz = measure_run_braking_zones(sig, proj, event_braking_zones)
+        run_bz = measure_run_braking_zones(proj, event_braking_zones)
 
         # Active lap window for full-lap G-G stats
         valid_t = proj["t"][proj["valid_mask"]]
@@ -292,17 +278,11 @@ def run_analytics_stage(
         telem_time_s = round(lap_hi_t-lap_lo_t,4)
         gg_stats = compute_gg_stats(sig, g_cap, lo_t=lap_lo_t, hi_t=lap_hi_t)
 
-        # Peak sustained 0.8 s lateral G across all segments
-        sust_vals = [sm["sustained_08s_peak_g"] for sm in seg_metrics if sm["sustained_08s_peak_g"] is not None]
-        sust_08_max = max(sust_vals) if sust_vals else None
-
         cm_arr = clr["clearance_min_m"]
         min_clr = round(float(np.nanmin(cm_arr)), 3) if np.any(np.isfinite(cm_arr)) else None
 
         v_lap = sig["speed_mph"][sig["timed"]]
         peak_mph = round(float(np.max(v_lap)),1) if len(v_lap) else None
-        distance = np.interp([lap_lo_t,lap_hi_t],sig["t_s"],sig["wheel_dist_m"])
-        avg_mph = round(float(distance[1]-distance[0])*MPH_PER_MPS/max(1.e-6,lap_hi_t-lap_lo_t),1)
 
         runs_data.append(
             {
@@ -327,22 +307,16 @@ def run_analytics_stage(
                 "is_partial": is_partial,
                 "covered_s_range": [round(float(x), 1) for x in proj["covered_s_range"]],
                 "peak_mph": peak_mph,
-                "avg_mph": avg_mph,
                 "peak_lat_g": round(max(gg_stats["peak_lat_left_g"], gg_stats["peak_lat_right_g"]), 3),
-                "sustained_08s_lat_g": round(sust_08_max, 3) if sust_08_max is not None else None,
                 "peak_brake_g": gg_stats["peak_brake_g"],
                 "peak_accel_g": gg_stats["peak_accel_g"],
                 "peak_combined_g": gg_stats["peak_combined_g"],
                 "traction_util_pct": gg_stats["traction_util_pct"],
                 "min_clearance_m": min_clr,
-                "sector_times_s": [sm["split_s"] for sm in seg_metrics],
                 "delta_vs_best_s": None,
                 "potential_gain_s": None,
                 "video_clips": rm.get("clips") or [],
                 "primary_camera": rm.get("primary_camera") or telemetry_index.get("primary_camera", "front"),
-                "join_gaps": rm.get("join_gaps") or [],
-                "se2_align": rm.get("se2_align"),
-                "fusion_qa": rm.get("fusion_qa"),
                 "cone_slam_qa": rm.get("cone_slam_qa") if cone_map else None,
                 "segments": seg_metrics,
                 "braking_zones": run_bz,
@@ -361,9 +335,9 @@ def run_analytics_stage(
 
     best_clean_run_id = rank_runs(runs_data)
 
-    # 6. Cross-run comparison (exact path-vs-speed Δt, braking deltas, tight-vs-wide lines)
-    emit(78.0, "Computing run-to-run line tradeoffs & braking-point comparisons…")
-    enrich_cross_run_comparisons(runs_data, segments, event_braking_zones, best_clean_run_id)
+    # 6. Cross-run comparison (exact path-vs-speed Δt and tight-vs-wide lines)
+    emit(78.0, "Computing run-to-run line tradeoffs…")
+    enrich_cross_run_comparisons(runs_data, segments, best_clean_run_id)
 
     # 7. Theoretical Optimal ("purple sectors") + virtual runs/_optimal.json
     emit(84.0, "Building Theoretical Optimal ('purple sectors') composite lap…")
@@ -376,7 +350,7 @@ def run_analytics_stage(
 
     # 8. Prioritized Coaching Engine & Consequential-Corner Heat Playbook
     emit(90.0, "Generating prioritized coaching & Heat Playbook…")
-    coaching_summary = generate_coaching(
+    generate_coaching(
         runs_data,
         segments,
         event_braking_zones,
@@ -388,8 +362,6 @@ def run_analytics_stage(
         runs_data,
         segments,
         event_braking_zones,
-        optimal_summary,
-        best_clean_run_id,
     )
 
     review = event_review(runs_data, cone_map)
@@ -427,9 +399,7 @@ def run_analytics_stage(
                 "delta_vs_best_s": r["delta_vs_best_s"],
                 "potential_gain_s": r["potential_gain_s"],
                 "peak_mph": r["peak_mph"],
-                "avg_mph": r["avg_mph"],
                 "peak_lat_g": r["peak_lat_g"],
-                "sustained_08s_lat_g": r["sustained_08s_lat_g"],
                 "peak_brake_g": r["peak_brake_g"],
                 "peak_accel_g": r["peak_accel_g"],
                 "peak_combined_g": r["peak_combined_g"],
@@ -445,7 +415,7 @@ def run_analytics_stage(
                 "x": round_series(proj["x"], 3),
                 "y": round_series(proj["y"], 3),
                 "heading_deg": round_series(proj["heading_deg"], 3),
-                **{k:round_series(proj[k],3) for k in ("course_deg","roll_deg","pitch_deg","sideslip_deg","motion_support")},
+                **{k:round_series(proj[k],3) for k in ("roll_deg","pitch_deg","sideslip_deg","motion_support")},
                 "speed_mps": round_series(proj["speed_mps"], 3),
                 "speed_mph": round_series(proj["speed_mph"], 2),
                 "lat_g": round_series(proj["lat_g"], 3),
@@ -456,10 +426,8 @@ def run_analytics_stage(
                 "brake_state": proj["brake_state"],
                 "steer_deg": round_series(proj["steer_deg"], 1),
                 "curvature_1pm": round_series(proj["curvature_1pm"], 5),
-                "radius_m": round_series(proj["radius_m"], 1),
                 "understeer_deg": round_series(proj["understeer_deg"], 1),
                 "line_offset_m": round_series(proj["line_offset_m"], 3),
-                "path_extra_m": round_series(proj["path_extra_m"], 3),
                 "clearance_left_m": round_series(clr["clearance_left_m"], 3),
                 "clearance_right_m": round_series(clr["clearance_right_m"], 3),
                 "clearance_min_m": round_series(clr["clearance_min_m"], 3),
@@ -483,7 +451,7 @@ def run_analytics_stage(
                     else {}
                 ),
                 "heading_deg": round_series(sig["heading_deg"], 3),
-                **{k:round_series(sig[k],3) for k in ("course_deg","roll_deg","pitch_deg","sideslip_deg","motion_support")},
+                **{k:round_series(sig[k],3) for k in ("roll_deg","pitch_deg","sideslip_deg","motion_support")},
                 "speed_mps": round_series(sig["speed_mps"], 3),
                 "speed_mph": round_series(sig["speed_mph"], 2),
                 "lat_g": round_series(sig["lat_g"], 3),
@@ -507,7 +475,6 @@ def run_analytics_stage(
             "tightest_passes": r["tightest_passes"],
             "side_cam_verified": r["side_cam_verified"],
             "coaching": r["coaching"],
-            "playbook_delta": playbook_deltas.get(r["id"]),
         }
         _write_json_atomic(runs_out_dir / f"{r['id']}.json", run_payload)
 
@@ -546,28 +513,22 @@ def run_analytics_stage(
                 "review": r["review"],
                 "covered_s_range": r["covered_s_range"],
                 "peak_mph": r["peak_mph"],
-                "avg_mph": r["avg_mph"],
                 "peak_lat_g": r["peak_lat_g"],
-                "sustained_08s_lat_g": r["sustained_08s_lat_g"],
                 "peak_brake_g": r["peak_brake_g"],
                 "peak_accel_g": r["peak_accel_g"],
                 "peak_combined_g": r["peak_combined_g"],
                 "traction_util_pct": r["traction_util_pct"],
                 "min_clearance_m": r["min_clearance_m"],
-                "sector_times_s": r["sector_times_s"],
                 "delta_vs_best_s": r["delta_vs_best_s"],
                 "potential_gain_s": r["potential_gain_s"],
                 "video_clips": r["video_clips"],
-                "join_gaps": r["join_gaps"],
-                "fusion_qa": r["fusion_qa"],
                 "cone_slam_qa": r.get("cone_slam_qa"),
-                "top_coaching": r["coaching"][:2],
                 "playbook_delta": playbook_deltas.get(r["id"]),
             }
         )
 
     # Comparable load, steering response and estimated wheel power across heats
-    session_trends = compute_session_trends(runs_data, bundle_runs, grip_envelope)
+    session_trends = compute_session_trends(runs_data, grip_envelope)
 
     # Course geometry & corridor envelope
     corridor = (cone_map or {}).get("corridor")
@@ -584,7 +545,6 @@ def run_analytics_stage(
         "event_id": ev_path.name,
         "name": telemetry_index.get("event_name") or ev_path.name,
         "date": _extract_event_date(telemetry_index, race_manifest_runs),
-        "origin_latlon": [float(origin.get("lat", 0.0)), float(origin.get("lon", 0.0))],
         "origin": {"lat": float(origin.get("lat", 0.0)), "lon": float(origin.get("lon", 0.0))},
         "primary_camera": telemetry_index.get("primary_camera", "front"),
         "camera_sync": telemetry_index.get("camera_sync") or {},
@@ -607,45 +567,16 @@ def run_analytics_stage(
         "corridor": corridor,
         "cones": (cone_map or {}).get("cones") or [],
         "segments": segments,
-        "braking_zones": event_braking_zones,
         "runs": bundle_runs,
-        "other_activities": [
-            {
-                "id": w["run_id"],
-                "label": w.get("label", w["run_id"]),
-                "activity_type": w.get("activity_type", "warmup_slalom"),
-                "start_wall_iso": w.get("start_wall_iso"),
-                "elapsed_s": w.get("elapsed_s"),
-                "video_clips": w.get("clips") or [],
-            }
-            for w in warmup_manifest_runs
-        ],
         "best_clean_run_id": best_clean_run_id,
         "theoretical_optimal": optimal_summary if optimal_run_doc is not None else None,
         "event_grip_envelope": grip_envelope,
         "review": review,
         "session_trends": session_trends,
-        "coaching_summary": coaching_summary,
         "heat_playbook": heat_playbook,
     }
     _write_json_atomic(out_dir / "event_bundle.json", event_bundle)
 
     elapsed_s = round(time.perf_counter() - t0, 3)
-    emit(100.0, f"Analytics complete: {len(bundle_runs)} runs, {len(segments)} segments, {len(coaching_summary)} coaching insights in {elapsed_s:.2f}s.")
-    return {
-        "runs": len(bundle_runs),
-        "other_activities": len(warmup_manifest_runs),
-        "segments": len(segments),
-        "braking_zones": len(event_braking_zones),
-        "best_clean_run_id": best_clean_run_id,
-        "purple_time_s": optimal_summary.get("purple_time_s"),
-        "potential_gain_s": optimal_summary.get("potential_gain_s"),
-        "coaching_items": len(coaching_summary),
-        "playbook_corners": len(heat_playbook),
-        "has_cones": bool((cone_map or {}).get("cones")),
-        "cone_slam_locked": bool(
-            isinstance(cone_slam_qa, dict)
-            and (cone_slam_qa.get("status") == "locked" or cone_slam_qa.get("applied") is True)
-        ),
-        "elapsed_s": elapsed_s,
-    }
+    emit(100.0, f"Analytics complete: {len(bundle_runs)} runs, {len(segments)} segments in {elapsed_s:.2f}s.")
+    return {"runs": len(bundle_runs), "has_cones": bool((cone_map or {}).get("cones"))}

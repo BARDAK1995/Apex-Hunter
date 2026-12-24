@@ -179,7 +179,6 @@ def _rays(lens, poses, rows, boxes, group, observations):
                 t_s=round(float(pose["t_s"][k]), 4),
                 cam="front",
                 is_side_cam=False,
-                native_tip=True,
                 weight=1.0,
                 x_b_m=round(float(bx[l]), 4),
                 y_b_m=round(float(by[l]), 4),

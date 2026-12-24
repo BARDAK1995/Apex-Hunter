@@ -23,7 +23,6 @@ from .calibration import (
     build_nominal_side_model,
     calibrate_front_camera,
     calibrate_side_cameras,
-    estimate_front_foe,
 )
 from .clearance import compute_run_clearance, compute_world_vs_sidecam_agreement
 from .motion import analyse_run, frame_evidence, match_evidence
@@ -35,9 +34,6 @@ from .course_map import (
 )
 from .detector import (
     extract_cone_thumb,
-    extract_foe_pairs,
-    load_cached_foe,
-    save_cached_foe,
     scan_clip_interval,
 )
 
@@ -81,9 +77,7 @@ def _load_trajectory(npz_path: Path) -> dict[str, np.ndarray]:
         return {k: data[k].copy() for k in data.files}
 
 
-def _select_side_cameras(clips: list[dict[str, Any]], fast_mode: bool) -> list[str]:
-    if fast_mode:
-        return []
+def _select_side_cameras(clips: list[dict[str, Any]]) -> list[str]:
     avail: set[str] = set()
     for c in clips:
         avail.update((c.get("files") or {}).keys())
@@ -114,7 +108,6 @@ def _write_cone_geojson(path: Path, cone_map: dict[str, Any]) -> None:
 def run_vision_stage(
     event_dir: str | Path,
     progress_cb: Callable[..., Any] | None = None,
-    fast_mode: bool = False,
 ) -> dict[str, Any]:
     """Run automated camera self-calibration, multi-run cone mapping, and car-body clearance.
 
@@ -199,9 +192,7 @@ def run_vision_stage(
     active_runs = [r for r in active_runs if r["run_id"] in trajectories]
 
     # Step 1: Queue all (run, clip, camera) scan jobs in parallel
-    # An inspected front keyframe is tied to the full detector cadence.
-    reviewed = (ev_dir / "configs" / "landmark_sightings.json").is_file()
-    stride_front = 5 if fast_mode and not reviewed else 4
+    stride_front = 4
     stride_side = 2
     scan_tasks: list[tuple[str, int, str, str, float, float, float, int]] = []
     # Tuple: (run_id, clip_idx, camera, relpath, t_start_cam, t_end_cam, cam_offset_s, stride)
@@ -209,7 +200,7 @@ def run_vision_stage(
     for r in active_runs:
         rid = r["run_id"]
         clips = r.get("clips") or []
-        side_cams = _select_side_cameras(clips, fast_mode=fast_mode)
+        side_cams = _select_side_cameras(clips)
         for c_info in clips:
             cidx = int(c_info["clip_idx"])
             files = c_info.get("files") or {}
@@ -234,62 +225,6 @@ def run_vision_stage(
                     off = float(offsets.get(scam, 0.0))
                     scan_tasks.append((rid, cidx, scam, srel, max(0.0, pts0 + off), max(0.0, pts1 + off), off, stride_side))
 
-    # Collect straight-driving FOE candidates before launching the pool so cold FOE runs in parallel
-    # with clip scanning, while warm/incremental runs hit vision_cache/foe_*.json in <1 ms (zero FFmpeg!).
-    foe_candidates: list[tuple[str, list[float]]] = []
-    for r in active_runs[:3]:
-        rid = r["run_id"]
-        tr = trajectories[rid]
-        dt_arr = np.maximum(1e-3, np.gradient(tr["t_s"]))
-        yaw_rate = np.abs(np.gradient(tr["heading_rad"]) / dt_arr)
-        straight_mask = (
-            (tr["speed_mps"] > 8.0)
-            & (np.abs(tr["steer_deg"]) < 5.0)
-            & (np.abs(tr["lat_g"]) < 0.10)
-            & (yaw_rate < 0.045)
-        )
-        if straight_mask.sum() < 12:
-            continue
-        for c_info in r.get("clips") or []:
-            cidx = int(c_info["clip_idx"])
-            files = c_info.get("files") or {}
-            front_rel = files.get("front") or (c_info.get("relpath") if r.get("primary_camera") == "front" else None)
-            if not front_rel:
-                continue
-            off = float((c_info.get("cam_offsets_s") or {}).get("front", 0.0))
-            sub_mask = straight_mask & (tr["clip_idx"] == cidx)
-            if sub_mask.sum() < 8:
-                continue
-            pts_cands = [float(p) + off for p in tr["clip_pts_s"][sub_mask]]
-            foe_candidates.append((front_rel, pts_cands))
-
-    # Fast cache check for FOE prior (zero FFmpeg on warm & Heat 2+ incremental runs!)
-    foe_prior: tuple[float, float, int] | None = None
-    foe_needs_compute = False
-    for front_rel, _pts_cands in foe_candidates:
-        hit, val = load_cached_foe(ev_dir, front_rel, cache_dir)
-        if hit:
-            if val is not None:
-                foe_prior = val
-                break
-        else:
-            foe_needs_compute = True
-            break
-
-    def _compute_foe_prior() -> tuple[float, float, int] | None:
-        for front_rel, pts_cands in foe_candidates:
-            hit, val = load_cached_foe(ev_dir, front_rel, cache_dir)
-            if hit:
-                if val is not None:
-                    return val
-                continue
-            pairs = extract_foe_pairs(ev_dir / front_rel, pts_cands, max_pairs=8)
-            est = estimate_front_foe(pairs)
-            save_cached_foe(ev_dir, front_rel, cache_dir, est)
-            if est is not None:
-                return est
-        return None
-
     _emit(progress_cb, 0.12, f"Scanning {len(scan_tasks)} camera clip slices across {len(active_runs)} runs")
     cpu_cnt = os.cpu_count() or 8
     max_workers = min(12, max(2, cpu_cnt // 2))
@@ -310,23 +245,18 @@ def run_vision_stage(
     prev_cv_threads = cv2.getNumThreads()
     try:
         cv2.setNumThreads(1)
-        if scan_tasks or foe_needs_compute:
+        if scan_tasks:
             with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                foe_future = pool.submit(_compute_foe_prior) if foe_needs_compute else None
-                if scan_tasks:
-                    done_cnt = 0
-                    for res in pool.map(_run_scan, scan_tasks):
-                        scanned_results.append(res)
-                        done_cnt += 1
-                        if done_cnt % max(1, len(scan_tasks) // 6) == 0:
-                            _emit(
-                                progress_cb,
-                                0.12 + 0.45 * (done_cnt / len(scan_tasks)),
-                                f"Scanned {done_cnt}/{len(scan_tasks)} camera slices",
-                            )
-                if foe_future is not None:
-                    _emit(progress_cb, 0.60, "Finalizing straight-motion optical horizon (FOE)")
-                    foe_prior = foe_future.result()
+                done_cnt = 0
+                for res in pool.map(_run_scan, scan_tasks):
+                    scanned_results.append(res)
+                    done_cnt += 1
+                    if done_cnt % max(1, len(scan_tasks) // 6) == 0:
+                        _emit(
+                            progress_cb,
+                            0.12 + 0.45 * (done_cnt / len(scan_tasks)),
+                            f"Scanned {done_cnt}/{len(scan_tasks)} camera slices",
+                        )
     finally:
         cv2.setNumThreads(prev_cv_threads)
 
@@ -385,8 +315,6 @@ def run_vision_stage(
             wn_arr = np.interp(t_run_arr, t_full, tr["north_m"])
             ox_arr = np.interp(t_run_arr, t_full, odom_arr[:, 0])
             oy_arr = np.interp(t_run_arr, t_full, odom_arr[:, 1])
-            lg_arr = np.interp(t_run_arr, t_full, tr["lat_g"])
-            ag_arr = np.interp(t_run_arr, t_full, tr["lon_g"])
             sin_h_arr = np.sin(h_arr)
             cos_h_arr = np.cos(h_arr)
 
@@ -414,8 +342,6 @@ def run_vision_stage(
                         "right": np.array([ch, -sh], dtype=float),
                         "odom": np.array([float(ox_arr[idx_v]), float(oy_arr[idx_v])], dtype=float),
                         "world": np.array([float(we_arr[idx_v]), float(wn_arr[idx_v])], dtype=float),
-                        "lat_g": float(lg_arr[idx_v]),
-                        "lon_g": float(ag_arr[idx_v]),
                         "roll_rad": float(tr["roll_rad"][k]),
                         "pitch_rad": float(tr["pitch_rad"][k]),
                         "speed_mps": spd,
@@ -437,7 +363,6 @@ def run_vision_stage(
                             "wn": b["wn"],
                             "hn": b["hn"],
                             "bbox_norm": b["bbox_norm"],
-                            "orange_score": b["orange_score"],
                         }
                     )
 
@@ -446,7 +371,7 @@ def run_vision_stage(
 
     # Step 4: Self-calibrate front ground-plane + dynamic pitch/roll
     _emit(progress_cb, 0.68, "Self-calibrating front camera ground projection and dynamic pitch/roll")
-    front_model, front_qa = calibrate_front_camera(front_samples_by_run, foe_prior=foe_prior)
+    front_model, front_qa = calibrate_front_camera(front_samples_by_run)
 
     # Step 5: Track front cones per run
     _emit(progress_cb, 0.74, "Tracking stationary cones across runs")
@@ -560,7 +485,6 @@ def run_vision_stage(
 
     elapsed = round(time.perf_counter() - t0_wall, 2)
     cone_map["calibration"]["qa"]["elapsed_s"] = elapsed
-    cone_map["calibration"]["qa"]["fast_mode"] = bool(fast_mode)
     cone_map["calibration"]["qa"]["clearance_summary"] = clearance_summary
     cone_map["calibration"]["qa"]["world_vs_sidecam"] = w_vs_s
     cone_map["calibration"]["qa"]["cone_observations_total"] = obs_total

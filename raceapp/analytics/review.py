@@ -6,7 +6,7 @@ from statistics import median
 
 import numpy as np
 
-from .ranking import eligible_segment, raw_order
+from .ranking import eligible_segment
 
 
 def sampling(sig: dict, start: float, end: float) -> dict:
@@ -41,17 +41,12 @@ def sampling(sig: dict, start: float, end: float) -> dict:
         else:
             gaps.append([a, b])
     observed = dt[valid].sum()
-    # Confidence is a continuous flow weight. It is neither an accuracy nor
-    # the proportion of frames that directly measured the slip angle.
-    support = np.asarray(sig.get("motion_support", np.zeros_like(t)))
-    confidence = np.dot(dt[valid], ((support[:-1] + support[1:]) * 0.5)[valid])
     return {
         "observed_pct": round(float(100.0 * observed / (end - start)), 2),
         "gaps": [
-            {"start_s": round(float(a), 4), "end_s": round(float(b), 4), "duration_s": round(float(b - a), 4)}
+            {"start_s": round(float(a), 4), "duration_s": round(float(b - a), 4)}
             for a, b in gaps
         ],
-        "motion_weight": round(float(confidence / observed), 3) if observed else None,
     }
 
 
@@ -72,7 +67,6 @@ def run_review(row: dict, calibration: dict) -> dict:
         "finish_source": timing.get("finish_source", fallback),
         "paired_frames": motion.get("paired_frames", 0),
         "camera_disagreement_median_deg": motion.get("camera_disagreement_median_deg"),
-        "camera_disagreement_p90_deg": motion.get("camera_disagreement_p90_deg"),
         "unusable_splits": [s["id"] for s in row["segments"] if not eligible_segment(s)],
         "rear_checks": len(checks),
         "review_cones": [c["cone_id"] for c in checks if c["review"]],
@@ -110,9 +104,7 @@ def event_review(rows: list[dict], cone_map: dict | None) -> dict:
     for row in rows:
         row["review"] = run_review(row, calibration)
     chords = [x for group in qa.get("slaloms", []) for x in group["chords"]]
-    order = raw_order(rows)
     return {
-        "raw_order": [r["id"] for r in order],
         "clean_finishes": sum(r["eligible"] for r in rows),
         "official_check": timing_check(rows),
         "has_cone_map": bool((cone_map or {}).get("cones")),

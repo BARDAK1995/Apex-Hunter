@@ -584,7 +584,6 @@ def detect_braking_zones(
     """Detect consensus braking/heavy-deceleration zones and link each to its target segment."""
     s = prof["s_m"]
     lon = prof["lon_sm"]
-    lat = prof["lat_sm"]
     v = prof["v_sm"] * MPH_PER_MPS
     brk = prof["brk_frac"]
     m = len(s)
@@ -639,33 +638,17 @@ def detect_braking_zones(
         z_num = len(zones) + 1
         linked_id = linked_seg["id"] if linked_seg else None
         linked_name = linked_seg["name"] if linked_seg else f"{start_m:.0f}–{end_m:.0f} m"
-        trail_mask = (lon[a : b + 1] <= -0.18) & (np.abs(lat[a : b + 1]) >= 0.30)
-        trail_m = float(np.sum(trail_mask)) * (float(s[1] - s[0]) if m > 1 else 1.0)
         zone = {
             "id": f"brk_{z_num:02d}",
-            "index": z_num,
             "name": f"Brake Zone {z_num} ({linked_name})",
             "linked_segment_id": linked_id,
             "linked_segment_name": linked_name,
             "start_m": round(start_m, 1),
             "end_m": round(end_m, 1),
-            "length_m": round(length_m, 1),
-            "median_entry_mph": round(v_entry, 1),
-            "median_end_mph": round(v_end, 1),
-            "median_speed_drop_mph": round(max(0.0, speed_drop), 1),
-            "median_peak_decel_g": round(peak_decel_g, 2),
-            "median_trail_brake_m": round(trail_m, 1),
-            "mech_brake_dominant": bool(float(np.max(brk[a : b + 1])) >= 0.40),
         }
         zones.append(zone)
         if linked_seg is not None and linked_seg.get("braking_zone") is None:
-            linked_seg["braking_zone"] = {
-                "id": zone["id"],
-                "start_m": zone["start_m"],
-                "end_m": zone["end_m"],
-                "median_peak_decel_g": zone["median_peak_decel_g"],
-                "median_trail_brake_m": zone["median_trail_brake_m"],
-            }
+            linked_seg["braking_zone"] = {"start_m": zone["start_m"]}
 
     return zones
 
