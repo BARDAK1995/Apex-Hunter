@@ -854,6 +854,20 @@ async function mouse(x, y, ...then) {
   await event("mouseReleased", ...(then.at(-1) ?? [x, y]));
 }
 
+/** Two frames later the page has taken a new size or a new hour. */
+const nextPicture = () => page(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+/** The red, green, blue and alpha of each pixel in a part of the screen, from 0 to 255. */
+async function pixels(clip) {
+  const { data } = await send("Page.captureScreenshot", { format: "png", clip });
+  return page(async (png) => {
+    const picture = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+    const pen = new OffscreenCanvas(picture.width, picture.height).getContext("2d");
+    pen.drawImage(picture, 0, 0);
+    return [...pen.getImageData(0, 0, picture.width, picture.height).data];
+  }, data);
+}
+
 await check("The race-day page shows what the Next run tab shows", async () => {
   await open(CRAZYTAXIWAY);
   await until("The brief", () => exists(".nr-fix"));
@@ -994,6 +1008,25 @@ await check("The race starts by itself, and every part of the picture answers", 
   await until("The corner", async () => await said(".say h1") === "Slalom 4");
   await press("Escape", 27);
   await until("The whole course", async () => !await has("corner"));
+
+  // A pane that is closed for a moment has no size. The same picture comes back with the pane.
+  await play(false);
+  await until("The end of the flight", still);
+  const middle = () => pixels({ x: 340, y: 150, width: 600, height: 250, scale: 0.5 });
+  const before = await middle();
+  await page(() => {
+    window.realHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+    Object.defineProperty(window, "innerHeight", { value: 0, configurable: true });
+    dispatchEvent(new Event("resize"));
+  });
+  await nextPicture();
+  await page(() => {
+    Object.defineProperty(window, "innerHeight", window.realHeight);
+    dispatchEvent(new Event("resize"));
+  });
+  await until("The end of the movement after the pane is open again", still);
+  const change = (await middle()).reduce((sum, v, i) => sum + Math.abs(v - before[i]), 0) / before.length;
+  assert.ok(change < 0.5, `The picture differs by ${change.toFixed(1)} of 255 after the pane is open again.`);
 
   await mouse(700, 420, [760, 420], [840, 430]);
   await until("The way back to the view", () => page(() => document.getElementById("back").classList.contains("on")));
@@ -1362,15 +1395,22 @@ await check("The race-day page fits every screen and refuses what is no copy", a
     await until(event, async () => (await said("#said")).startsWith(`${event} is here`) && await said("#event") === event && await has("ready"));
     for (const [width, height] of [[320, 640], [360, 740], [375, 667], [390, 844], [844, 390], [1024, 768], [1280, 800], [1920, 1080]]) {
       await setScreen(width, height);
-      for (const part of ["#after", "#charts", "#next", "#brief .close", "#leave", "#sun"]) {
+      await nextPicture();
+      for (const part of ["#after", "#charts", "#sun", "#next", "#brief .close", "#leave", "#sun"]) {
         await click(part);
         await sleep(60);
-        const wrong = await page(() => [...document.querySelectorAll("body *")].filter((el) => {
-          if (el.closest("svg, #labels, #menu, #said") || !el.getClientRects().length || getComputedStyle(el).visibility === "hidden") return false;
-          const { left, right, top, bottom } = el.getBoundingClientRect();
-          if (left < -0.5 || right > innerWidth + 0.5 || (top < -0.5 && !el.closest("#brief, .shade")) || (bottom > innerHeight + 1 && !el.closest("#brief"))) return true;
-          return el.matches("#top button, #live *, #facts *, #bar button, .say *") && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== "inline";
-        }).map((el) => el.id || el.className || `${el.tagName} ${el.textContent}`));
+        const wrong = await page(() => {
+          const inside = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+          const others = [...document.querySelectorAll("#top button, .say h1, #place *, #hours div, #grip, #deck, #brief")]
+            .filter((el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })).map((el) => el.getBoundingClientRect());
+          return [...document.querySelectorAll("body *")].filter((el) => {
+            if (el.closest("svg, #labels, #menu, #said") || !el.getClientRects().length || getComputedStyle(el).visibility === "hidden") return false;
+            const { left, right, top, bottom } = el.getBoundingClientRect();
+            if (left < -0.5 || right > innerWidth + 0.5 || (top < -0.5 && !el.closest("#brief, .shade")) || (bottom > innerHeight + 1 && !el.closest("#brief"))) return true;
+            if (el.matches(".step:enabled")) return others.some((other) => inside(el.firstElementChild.getBoundingClientRect(), other));
+            return el.matches("#top button, #live *, #facts *, #bar button, .say *") && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== "inline";
+          }).map((el) => el.id || el.className || `${el.tagName} ${el.textContent}`);
+        });
         assert.deepEqual(wrong, [], `${event} at ${width} x ${height} pixels after ${part}`);
       }
     }
@@ -1395,23 +1435,19 @@ await check("The sun follows the finger, the light follows the sun, and a reload
   const load = await openRaceDay({ motion: true });
   await paste(JSON.stringify(await api(at(CRAZYTAXIWAY, "race-day"))));
   await until("The race", () => has("ready"));
-  const hour = () => page(async () => {
-    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); // The page shows a new hour with its next picture.
-    const { ariaValueNow, ariaValueText } = document.querySelector("#hours [role=slider]");
-    return [Number(ariaValueNow), ariaValueText];
-  });
+  const hour = async () => {
+    await nextPicture();
+    return page(() => {
+      const { ariaValueNow, ariaValueText } = document.querySelector("#hours [role=slider]");
+      return [Number(ariaValueNow), ariaValueText];
+    });
+  };
   const isOpen = () => page(() => document.getElementById("sun").ariaExpanded === "true" && document.querySelector("#hours [role=slider]").checkVisibility({ visibilityProperty: true }));
   const words = () => page(() => (getComputedStyle(document.body).color.match(/\d+/g).slice(0, 3).every((v) => v > 128) ? "light" : "dark"));
   /** How bright the middle of the picture is, from 0 to 255. */
   const light = async () => {
-    const { data } = await send("Page.captureScreenshot", { format: "png", clip: { x: 340, y: 250, width: 600, height: 200, scale: 0.1 } });
-    return page(async (png) => {
-      const picture = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
-      const pen = new OffscreenCanvas(picture.width, picture.height).getContext("2d");
-      pen.drawImage(picture, 0, 0);
-      const { data } = pen.getImageData(0, 0, picture.width, picture.height);
-      return data.reduce((sum, v, i) => sum + (i % 4 < 3 ? v : 0), 0) / data.length * 4 / 3;
-    }, data);
+    const values = await pixels({ x: 340, y: 250, width: 600, height: 200, scale: 0.1 });
+    return values.reduce((sum, v, i) => sum + (i % 4 < 3 ? v : 0), 0) / values.length * 4 / 3;
   };
   assert.deepEqual([await hour(), await words(), await isOpen()], [[50, "Sunset"], "light", false]);
 
@@ -1451,6 +1487,11 @@ await check("The sun follows the finger, the light follows the sun, and a reload
   await press("ArrowRight", 39);
   const between = await hour();
   assert.ok(between[0] > 50 && between[0] < 75, `The arrow led to ${between}.`);
+  for (const on of [true, false]) {
+    await press(" ", 32);
+    await nextPicture();
+    assert.deepEqual([await has("playing"), await isOpen()], [on, true], "The space bar starts and stops the race beside the path of the sun.");
+  }
   await press("Escape", 27);
   assert.deepEqual([await isOpen(), await page(() => document.activeElement.id)], [false, "sun"]);
   await until("The end of the movement", still);

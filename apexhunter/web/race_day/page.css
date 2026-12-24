@@ -59,7 +59,7 @@ body:not(.ready) :is(#deck, .say, .step, #place, #labels, #back, #sun, #next, .s
 #hours i::before { content: ""; position: absolute; inset: 0; border-radius: 50%; --core: color-mix(in oklab, #fff3cf, #f4f6ff calc(var(--night) * 100%)); background: radial-gradient(circle, var(--core) 25%, color-mix(in oklab, var(--sun), var(--core) calc(20% + var(--night) * 80%)) 70%); mask: radial-gradient(circle at calc(150% - var(--night) * 80%) calc(-50% + var(--night) * 80%), #0000 10px, #000 10.6px); }
 #hours:not([hidden]) ~ #deck *, #hours:not([hidden]) ~ #deck *::before { transition: none; } /* The light changes colours with every picture, and a transition would begin again each time. */
 #hours div:focus-visible { outline: 0; } #hours div:focus-visible i { outline: 2px solid var(--text); outline-offset: 5px; }
-#hours:not([hidden]) ~ #grip { visibility: hidden; }
+#hours:not([hidden]) ~ :is(#grip, .step) { visibility: hidden; }
 
 #place { position: fixed; z-index: 4; left: var(--side); top: calc(max(4px, env(safe-area-inset-top)) + 40px); display: none; align-items: center; gap: 12px; color: var(--quiet); text-shadow: var(--glow); }
 .corner #place { display: flex; }
@@ -219,7 +219,7 @@ textarea { width: 100%; font: 500 17px/1.35 Archivo, system-ui, sans-serif; colo
   #dial button { padding: 0 7px; } #dial button::after { left: 7px; right: 7px; }
 }
 @media (max-width: 799px) and (min-height: 560px) { .brief :is(#deck, .say, .step, #back, #place) { opacity: 0; visibility: hidden; } }
-@media (max-width: 799px), (max-height: 559px) { #hours:not([hidden]) ~ :is(.say, .step, #place) { opacity: 0; visibility: hidden; } }
+@media (max-width: 799px), (max-height: 559px) { #hours:not([hidden]) ~ :is(.say, #place) { opacity: 0; visibility: hidden; } }
 @media (max-width: 799px) and (max-height: 760px) {
   .corner .say .play:not([hidden]) { margin-left: 32px; } /* The way to the corner before stands at the edge. */
   .say h1 { font-size: 23px; } #time, .corner #time { height: 88px; } #day .plot { height: 62px; } .run { --room: 14px; } #traces { height: 190px; }

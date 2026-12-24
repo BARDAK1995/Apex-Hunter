@@ -39,7 +39,7 @@ Then use the **Next run** tab.
 
 The race-day page is an interactive replay of your runs. Two runs race each other in three dimensions, and the page says in which corners time was won or lost. It is a web page that runs as an artifact in Claude, so you need a Claude account. The computer still processes the clips, and the page shows the results.
 
-![The race-day page with Run 11 and Run 10 in Slalom 4 at CrazyTaxiway, with both lines, the brake points and the speeds of both runs](docs/images/race_day.jpg)
+![The race-day page at sunset with Run 11 and Run 10 side by side at CrazyTaxiway, with both lines, the gap between the runs and the time won or lost in each corner](docs/images/race_day.jpg)
 
 Set it up once. Ask Claude Code to publish `apexhunter/web/race_day.html` as the `index.html` of an artifact, together with the folder `race_day` and the files `js/brief.js` and `js/measure.js`, and to declare the `db` capability for it. A new artifact is private to your account.
 

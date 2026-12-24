@@ -90,11 +90,11 @@ function measure() {
     if (low()) Object.assign(free, { left: 0, bottom: win.h - 6 }); // There is no room for the controls.
   } else if (page.brief) Object.assign(free, { top: 56, bottom: brief.offsetTop - 6 });
   for (const node of document.querySelectorAll(".shade.bottom, #hours, #back, #grip, #facts")) give(node, "--deck", `${height}px`);
-  // The arrows stand at the edges, under the words on a wide screen and in a corner, and beside the picture of the grip while the charts are open.
-  const middle = charted() ? (wide() ? grip.getBoundingClientRect().bottom + 34 : grip.getBoundingClientRect().top - 34) : free.top + (free.bottom - free.top) * (wide() || (!low() && !whole) ? 0.62 : 0.5);
+  // The arrows stand at the edges of the free part, under the words on a wide screen and in a corner. On a phone with open charts they stand above the picture of the grip.
+  const middle = charted() && !wide() ? grip.getBoundingClientRect().top - 34 : free.top + (free.bottom - free.top) * (wide() || (!low() && !whole) ? 0.62 : 0.5);
   for (const node of document.querySelectorAll(".step")) give(node, "--middle", `${Math.round(middle)}px`);
-  give($("#before"), "--left", `${low() ? Math.round(free.left) : 0}px`);
-  give($("#after"), "--right", `${beside}px`);
+  give($("#before"), "--left", `${Math.round(free.left)}px`);
+  give($("#after"), "--right", `${Math.round(win.w - free.right)}px`);
   texts = null;
   const now = JSON.stringify([event?.serial, win.w, win.h, cornerRoom()]);
   if (now !== framesFor) { framesFor = now; composeAhead(); }
