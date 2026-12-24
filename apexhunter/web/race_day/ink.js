@@ -1,22 +1,26 @@
 /** The colours. Gold is the first run and blue is the second one, everywhere on the page and at every hour. */
 import * as THREE from "three";
+import { daylight, smooth } from "./light.js";
 
 /** The colours of the page in the last light of the evening and in the full sun of the day. */
 const EVENING = {
-  text: "#f6f5f1", quiet: "#c3c6cb", ground: "#08090b", line: "#4a4f59", a: "#ffdb4d", b: "#66a3ff", onA: "#171202", onB: "#04112b", aText: "#ffdb4d", bText: "#7db0ff", cone: "#ff5a24", ember: "#d6b29e", emberAwake: "#fff1e2",
+  text: "#f6f5f1", quiet: "#c3c6cb", ground: "#08090b", a: "#ffdb4d", b: "#66a3ff", onA: "#171202", aText: "#ffdb4d", bText: "#7db0ff", cone: "#ff5a24", ember: "#d6b29e",
 };
 const DAY = {
-  text: "#090b0f", quiet: "#363c46", ground: "#fcfcfa", line: "#a9aeb6", a: "#ffcc00", b: "#1034e0", onA: "#171202", onB: "#ffffff", aText: "#6e5200", bText: "#0d2dc9", cone: "#ee3f08", ember: "#4a515c", emberAwake: "#090b0f",
+  text: "#090b0f", quiet: "#363c46", ground: "#fcfcfa", a: "#ffcc00", b: "#1034e0", onA: "#171202", aText: "#604800", bText: "#0d2dc9", cone: "#ee3f08", ember: "#4a515c",
 };
-const FLIPPED = new Set(["text", "quiet", "ground", "line", "onB", "aText", "bText", "ember", "emberAwake"]); // Words and their ground change places in one moment, so that they can be read at every hour.
+const FLIPPED = new Set(["text", "quiet", "ground", "aText", "bText", "ember"]); // Words and their ground change places in one moment, so that they can be read at every hour.
 
 const parts = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16));
-const ease = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
 const mixed = (p, q, f) => { const [a, b] = [parts(p), parts(q)]; return "#" + a.map((v, i) => Math.round(Math.sqrt(v * v + (b[i] * b[i] - v * v) * f)).toString(16).padStart(2, "0")).join(""); };
 
-/** The colours of the page at an hour, as CSS. text and quiet stand on ground. onA and onB stand on a and b. aText and bText are the runs as words and thin lines on ground. */
+/** True while the words are light and stand on a dark ground. They change early in the afternoon, because the deep blue and the gold of a low sun look best beside dark. */
+export const isDark = (hour) => daylight(hour) < 0.7;
+
+/** The colours of the page at an hour, as CSS. text and quiet stand on ground. onA stands on a. aText and bText are the runs as words and thin lines on ground. */
 export function inks(hour) {
-  return Object.fromEntries(Object.keys(EVENING).map((k) => [k, mixed(EVENING[k], DAY[k], FLIPPED.has(k) ? +(hour >= 0.5) : ease(0, 1, hour))]));
+  const day = daylight(hour);
+  return Object.fromEntries(Object.keys(EVENING).map((k) => [k, mixed(EVENING[k], DAY[k], FLIPPED.has(k) ? +!isDark(hour) : smooth(0, 1, day))]));
 }
 
 /** The colours for the shaders, as they appear on the screen. */
@@ -30,6 +34,6 @@ export const LIGHT = Object.fromEntries(Object.keys(PAINT).map((k) => [k, pairs[
 
 /** Move all colours to an hour. The scene calls it. */
 export function setInk(hour) {
-  const f = ease(0, 1, hour);
+  const f = smooth(0, 1, daylight(hour));
   for (const k of Object.keys(LIGHT)) LIGHT[k].lerpColors(pairs[k][0], pairs[k][1], f);
 }

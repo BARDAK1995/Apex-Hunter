@@ -51,13 +51,15 @@ After each run:
 
 On the page:
 
+- **Tell the cars apart.** Both runs drive the same grey 2024 Model 3. The number and the colour of the run stand on the doors and on the plates, and in the evening the same colour lights the road under the car. Where the cars overlap, the second one is a shell of glass.
 - **Choose the runs.** The row of lines at the bottom has one line for each run, and a longer line means a slower run. Tap a run to race it against the first one. Tap the name of the first run to choose another first run.
 - **Go to a corner.** Tap its field in the coloured strip or its name on the course. Both cars then enter the corner at the same moment and repeat it. The walls beside the lines show the speeds, so the run with the higher wall was faster at that place. The arrows at the sides and a swipe step to the next corner.
 - **Move in time.** Drag along the curve. It shows the gap between the two runs along the course, and the sheet of light over the course shows the same gap. A grey field in the strip is a segment that does not count, and its page says why.
 - **Change the view.** **Above** shows the whole course or the whole corner. **Trackside** follows both cars from the side. **Chase** drives behind the first car. Drag in the scene to turn the view, and pinch or scroll to go closer.
 - **Look deeper.** **Charts** shows speed, accelerator, steering and grip of both runs. **All runs** lets every run of the day start together. A phone that is held sideways has no room for the charts.
 - **Plan.** **Next run** opens the brief of the **Next run** tab in the same words, with a field for your plan.
-- **Change the event, the light and the units.** The name of the event opens a menu with your other events, the light of day or evening, and mph or km/h.
+- **Change the time of day.** The sun beside **Next run** opens the path of the sun. Drag the sun from the clear day over the sunset to the night, or tap a name. The page opens at the sunset, and it keeps your choice on this device.
+- **Change the event and the units.** The name of the event opens a menu with your other events and with mph or km/h.
 
 The course, the cones, the lines and the cars come from your recordings. The runway, the buildings and the trees around them are decoration.
 

@@ -171,8 +171,9 @@ export class Trail {
           bool two = second > .5; vec3 color = two ? uColorB : uColor, rim = two ? uEdgeB : uEdge;
           float time = f.x, s = f.y, since = (two ? uNowB : uNow) - time;
           float expose = clamp(sqrt(17.0 / f.z), .72, 1.5); // A slow car leaves more light on each metre, as in a real long exposure.
-          float shown = since > 0.0 ? 1.0 : sqrt(uAhead);
-          float hot = since > 0.0 ? exp(-since * 1.5) : 0.0;
+          float driven = smoothstep(-.12, .12, since); // The line changes softly under the car, so its light on the road has no edge there.
+          float shown = mix(sqrt(uAhead), 1.0, driven);
+          float hot = driven * exp(-max(since, 0.0) * 1.5);
           float inside = smoothstep(uFrom - 1.5, uFrom, s) * (1.0 - smoothstep(uTo, uTo + 1.5, s));
           // A pearl for every tenth of a second. The line goes on between the pearls, and they leave before they touch each other.
           float beat = (time - (two ? uPulseStartB : uPulseStart)) * 10.0;
@@ -193,7 +194,7 @@ export class Trail {
           vec4 light = vec4(c, min(.96, max(g.x * .94, seam * .6) * there + g.y * power * .22)); // The line hides what lies under it, also where it is weak.
           vec4 paint = vec4(0.0);
           if (uNight < 1.0) { // The evening has no paint.
-            paint = vec4(color * g.z + rim * g.w, g.z + g.w) * there * (since > 0.0 ? 1.0 : min(1.0, .3 + uAhead * .75));
+            paint = vec4(color * g.z + rim * g.w, g.z + g.w) * there * mix(min(1.0, .3 + uAhead * .75), 1.0, driven);
             paint.rgb *= mix(1.0, .66 + .62 * texture2D(uTile, road / 2.3).r, smoothstep(.05, .012, unit)); // The stones of the road show through the paint.
           }
           gl_FragColor = mix(paint, light, uNight) * uPower;

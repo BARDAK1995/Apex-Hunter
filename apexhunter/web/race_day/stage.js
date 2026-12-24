@@ -1,8 +1,9 @@
 /** Everything that is drawn in three dimensions. It puts the cars, the lines and the marks of the race into the scene for one moment. */
-import { NightScene } from "./scene.js";
-import { Car, Crowd, LAMPS, glassOf } from "./car.js";
+import { Airfield } from "./scene.js";
+import { Car, Crowd, LAMPS, buildCars, glassOf } from "./car.js";
 import { Embers, Flares, Lines, Sheet, Trail, pair, part } from "./trails.js";
 import { ease } from "./camera.js";
+import { CAR } from "./solid.js";
 import { LIGHT } from "./ink.js";
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -10,7 +11,7 @@ const glide = (now, goal, dt, speed) => (Math.abs(goal - now) < 0.004 ? goal : n
 
 export class Stage {
   constructor(canvas) {
-    this.picture = new NightScene(canvas);
+    this.picture = new Airfield(canvas);
     const { view, scene } = this.picture;
     this.cars = [new Car(LIGHT.a, 19), new Car(LIGHT.b, 21)];
     this.crowd = new Crowd(23);
@@ -23,10 +24,10 @@ export class Stage {
     this.power = { sheet: 0, marks: 0, crowd: 0, focus: 0, lean: 0, rise: 10 }; // Strengths that glide to their goals.
     this.awake = [];
     this.old = true; // The lines must be made again.
-    this.ready = this.picture.prepare(); // The first event waits for it.
+    this.ready = this.picture.prepare(buildCars); // The first event waits for it.
   }
 
-  /** Set the hour from 0 (evening) to 1 (day). */
+  /** Set the hour from 0 (day) to 1 (night). */
   setHour(hour) { this.picture.setHour(hour); }
 
   setEvent(event) {
@@ -109,7 +110,7 @@ export class Stage {
     marks.uniforms.uNow.value = race.clock;
     marks.mesh.visible = power.marks > 0.01;
     this.#cars(race, metre, reveal, wake);
-    return busy;
+    return busy || this.cars.some((c) => c.uniforms.uSpin.value > 0); // The wheels are sharp again only in a picture in which they stand.
   }
 
   /** The largest gap in the shown part. The sheet of light uses its full height for it. */
@@ -124,7 +125,7 @@ export class Stage {
 
   #cars(race, metre, reveal, wake) {
     const { cars, crowd, flares, picture, power, event } = this;
-    const carPx = 4.72 / metre;
+    const carPx = CAR.length / metre;
     const star = 1 - clamp((carPx - 34) / 50, 0, 1); // Far away a car is a point of light, and near it is a car.
     const [sa, sb] = race.slots.map((s) => s.state);
     const lit = reveal < 1 ? 0 : race.shutter;

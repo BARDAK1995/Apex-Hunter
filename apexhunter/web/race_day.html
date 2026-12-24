@@ -29,6 +29,7 @@
 <link rel="modulepreload" href="race_day/headline.js">
 <link rel="modulepreload" href="race_day/next_run.js">
 <link rel="modulepreload" href="race_day/look.js">
+<link rel="modulepreload" href="race_day/hours.js">
 <link rel="modulepreload" href="race_day/scene.js">
 <link rel="modulepreload" href="race_day/car.js">
 <link rel="modulepreload" href="race_day/ink.js">
@@ -38,6 +39,8 @@
 <link rel="modulepreload" href="race_day/sky.js">
 <link rel="modulepreload" href="race_day/place.js">
 <link rel="modulepreload" href="race_day/body.js">
+<link rel="modulepreload" href="race_day/solid.js">
+<link rel="modulepreload" href="race_day/wheel.js">
 <link rel="modulepreload" href="js/brief.js">
 <link rel="modulepreload" href="js/measure.js">
 </head>
@@ -50,9 +53,11 @@
 <header id="top">
   <button type="button" id="event" aria-haspopup="true" aria-expanded="false"><span></span><svg viewBox="0 0 12 8" aria-hidden="true"><path d="M1.5 1.5 6 6l4.5-4.5"/></svg></button>
   <button type="button" id="newer" hidden></button>
+  <button type="button" id="sun" aria-label="Time of day" aria-expanded="false" aria-controls="hours"></button>
   <button type="button" id="next">Next run</button>
 </header>
 <p id="link" hidden><span></span> <button type="button" hidden>Connect again</button></p>
+<section id="hours" hidden><div role="slider" tabindex="0" aria-label="Time of day" aria-valuemin="0" aria-valuemax="100"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0C36.4 0 63.6 100 100 100"/></svg><i></i></div></section>
 
 <nav id="place" aria-label="Place on the course"><button type="button" id="leave"><svg viewBox="0 0 8 12" aria-hidden="true"><path d="M6.5 1.5 2 6l4.5 4.5"/></svg>Whole course</button><span></span></nav>
 <p id="spoken" role="status"></p>

@@ -161,7 +161,7 @@ export class Timeline {
     this.coming.draw([...look, first], (p) => this.#curve(p, traces, [first, this.x(stretch.end_m), 0.5]));
     // The words of the scale stand at the end that is away from the playhead.
     const strengths = [(xa - 122) / 14, (120 - xa) / 14, xa > 122 ? (W - 60 - xa) / 14 : 0].map((v) => clamp(v, 0, 1));
-    this.words.draw([...shown, ink, a, b, this.fix, this.pin, this.nameOf, ...strengths], (p) => this.#words(p, gap, strengths));
+    this.words.draw([...shown, ink.text, stretch.kind === "course" || ink, a, b, this.fix, this.pin, this.nameOf, ...strengths], (p) => this.#words(p, gap, strengths));
     const here = stretch.sections ?? [event.segmentAt(Math.min(sa, event.course.length_m - 0.1))];
     const sections = this.sections([stretch, a, b, W, this.nameOf, this.pressed, here[0]], () => this.#sections(here));
     this.fields.draw([sections, ink], (p) => this.#fields(p, sections));

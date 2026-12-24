@@ -5,7 +5,7 @@ import { openEvent, unlessCones } from "./data.js";
 import { Race } from "./race.js";
 import { comparison } from "./compare.js";
 import { Stage } from "./stage.js";
-import { Rig, ease, longAxis, wayside, waysideOf } from "./camera.js";
+import { Rig, longAxis, wayside, waysideOf } from "./camera.js";
 import { composing, factRows, factsOf, markLabels, marks, overview } from "./corner.js";
 import { Labels } from "./labels.js";
 import { Timeline } from "./timeline.js";
@@ -13,6 +13,9 @@ import { Charts } from "./charts.js";
 import { Day } from "./day.js";
 import { Headline } from "./headline.js";
 import { NextRun } from "./next_run.js";
+import { Hours } from "./hours.js";
+import { AIR } from "./light.js";
+import { CAR } from "./solid.js";
 import { give, setLook, writeLook } from "./look.js";
 import { wording } from "../js/brief.js";
 import { sameRecording, speedIn } from "../js/measure.js";
@@ -41,11 +44,12 @@ const stage = openStage();
 const labels = new Labels($("#labels"));
 const headline = new Headline($(".say"), $("#spoken"), calm);
 const models = new Map(); // The opened events, as document ID -> { doc, event }.
+const hour = parseFloat(remembered("hour"));
 const page = {
   id: null, subject: null, // The document of the event, and the run of the brief.
   shown: null, // What the driver chose, as the recording keys { event, subject, a, b }, or null while the page follows the newest run.
   view: "above", wholeView: "trackside", everyone: false, charts: false, brief: false,
-  metric: remembered("units") === "metric", hour: remembered("look") === "day" ? 1 : 0,
+  metric: remembered("units") === "metric", hour: hour >= 0 && hour <= 1 ? hour : 0.5,
   armed: 1, wake: null, outside: 1, coming: null, opening: null, hour_now: null,
   known: "", // The newest run when the driver last chose what to see.
 };
@@ -85,7 +89,7 @@ function measure() {
     free.right = win.w - beside;
     if (low()) Object.assign(free, { left: 0, bottom: win.h - 6 }); // There is no room for the controls.
   } else if (page.brief) Object.assign(free, { top: 56, bottom: brief.offsetTop - 6 });
-  for (const node of document.querySelectorAll(".shade.bottom, #back, #grip, #facts")) give(node, "--deck", `${height}px`);
+  for (const node of document.querySelectorAll(".shade.bottom, #hours, #back, #grip, #facts")) give(node, "--deck", `${height}px`);
   // The arrows stand at the edges, under the words on a wide screen and in a corner, and beside the picture of the grip while the charts are open.
   const middle = charted() ? (wide() ? grip.getBoundingClientRect().bottom + 34 : grip.getBoundingClientRect().top - 34) : free.top + (free.bottom - free.top) * (wide() || (!low() && !whole) ? 0.62 : 0.5);
   for (const node of document.querySelectorAll(".step")) give(node, "--middle", `${Math.round(middle)}px`);
@@ -100,7 +104,7 @@ function measure() {
 function readTexts() {
   const range = document.createRange();
   texts = [];
-  for (const node of document.querySelectorAll(".say:not(.old) :is(h1, p, .play), #place :is(button, span), .step:not(:disabled) svg, #grip, #link span")) {
+  for (const node of document.querySelectorAll(".say:not(.old) :is(h1, p, .play), #place :is(button, span), .step:not(:disabled) svg, #grip, #link span, #hours span, #hours div")) {
     if (!node.getClientRects().length || getComputedStyle(node).visibility === "hidden") continue;
     range.selectNodeContents(node);
     const { left, top, right, bottom } = (node.matches("h1, p, span") ? range : node).getBoundingClientRect();
@@ -163,7 +167,7 @@ const follow = { x: 0, z: 0, set: false };
 /** The view of a corner. In a long one the camera goes closer and moves with the cars, so that they stay large enough to be cars. */
 function cornerPose() {
   const base = poseOf(race.stretch);
-  const carPx = 4.72 / (2 * base.dist * Math.tan(base.fov * RAD / 2)) * win.h;
+  const carPx = CAR.length / (2 * base.dist * Math.tan(base.fov * RAD / 2)) * win.h;
   const near = clamp(carPx / (wide() ? 84 : 72), 0.34, 1);
   const pull = Math.min(1, (1 - near) * 1.5);
   return { ...base, x: base.x + (follow.x - base.x) * pull, z: base.z + (follow.z - base.z) * pull, dist: base.dist * near };
@@ -415,8 +419,8 @@ function sceneLabels() {
 }
 
 // ---------- What a person can do ----------
-/** A person did something, so the opening does not move the camera any more. */
-function act(action) { page.opening = null; return action(); }
+/** A person did something, so the opening does not move the camera any more, and the path of the sun closes. */
+function act(action) { page.opening = null; hours.turn(false); return action(); }
 
 const day = new Day($("#day"), {
   choose: (id) => act(() => actions.choose(id)),
@@ -441,6 +445,10 @@ const nextRun = new NextRun($("#brief"), store, {
   play: (a, b, segment_ids) => act(() => { actions.runs(event.track(a), event.track(b)); return actions.open(segment_ids); }),
   corner: (id, a, b) => act(() => { if (b !== a) actions.runs(event.track(a), event.track(b)); return actions.open([id]); }),
   writing: () => { stay(); news(); },
+});
+const hours = new Hours($("#sun"), $("#hours"), {
+  move: (to) => { page.hour = to; remember("hour", to); wakeUp(); },
+  turned: () => { texts = null; wakeUp(); },
 });
 
 /** Remember what the driver looks at. The newest run with its own rival is no choice, because then the page follows the storage, but a driver who writes a plan stays at its run. */
@@ -539,11 +547,6 @@ const actions = {
     words = wording(event.raw, page.metric);
     describe(); wakeUp();
   },
-  hour() {
-    page.hour = page.hour ? 0 : 1;
-    remember("look", page.hour ? "day" : "evening");
-    wakeUp();
-  },
 };
 
 /** A row of sections as the shown part of the course. What it means for the two runs is found when it is said, because the runs can change. */
@@ -570,6 +573,7 @@ function stepCorner(by) {
 function tapScene(px, py) {
   page.opening = null;
   if (!$("#menu").hidden) return menu(false);
+  if (hours.open) return hours.turn(false);
   const name = labels.under(px, py);
   if (name) return name();
   if (rig.touched) return fly(0.8);
@@ -609,7 +613,7 @@ function menu(on) {
     if (store.plansKnown) { const away = button("away", () => { removing = id; menu(true); }, "Remove"); away.setAttribute("aria-label", `Remove ${doc.name}`); row.append(away); }
     return row;
   });
-  box.replaceChildren(...rows, button("wide", () => { menu(false); add(true); }, "Add an event"), button("wide", () => { menu(false); actions.hour(); }, page.hour ? "Show the evening" : "Show the day"),
+  box.replaceChildren(...rows, button("wide", () => { menu(false); add(true); }, "Add an event"),
     button("wide", () => { menu(false); actions.units(); }, page.metric ? "Show mph and feet" : "Show km/h and metres"));
   if (removing) box.querySelector(".keep").focus(); else if (focused) box.querySelector("button").focus();
 }
@@ -720,7 +724,8 @@ function close(id, text) {
 /** While no event is open, nobody can use the controls of the race. */
 function ready(on) {
   document.body.classList.toggle("ready", on);
-  for (const node of document.querySelectorAll("#deck, .say, #place, .step, #back, #next, #views, #brief")) node.inert = !on;
+  for (const node of document.querySelectorAll("#deck, .say, #place, .step, #back, #sun, #next, #views, #brief")) node.inert = !on;
+  if (!on) hours.turn(false);
 }
 
 function wait(text) { put($("#wait"), text); }
@@ -776,9 +781,9 @@ async function show(id, next, run, { a, b }) {
   fly(0);
   if (calm.matches) page.opening = null;
   else {
-    // The first picture opens low over the start and rises while the light runs along the course.
-    const goal = abovePose();
-    rig.shown = { ...goal, el: goal.el * 0.5, dist: goal.dist * 0.72, az: goal.az + 0.22 };
+    // The camera first looks over the start to the setting sun, and it rises while the light runs along the course.
+    const { start } = event.gates, west = AIR.uWest.value;
+    rig.shown = { ...abovePose(), x: start.x, z: start.z, az: Math.atan2(-west.x, -west.y), el: 0.045, dist: 90 };
     rig.go(LIVE.above, REVEAL_S + 0.5);
     reveal = 0;
     setTimeout(() => {
@@ -809,8 +814,7 @@ function wakeUp() {
 const slow = { sum: 0, late: 0, count: 0 };
 /** A phone whose graphics are too slow gets fewer pixels. A long time between two pictures is not enough to know that, because the page can need the time itself, and Safari gives an embedded page only 30 pictures per second to save power. So the graphics card must also be `late` in most of them, which means that it is still busy with the last picture. */
 function watchSpeed(ms, late) {
-  if (ms > 120) return;
-  slow.sum += ms; slow.count++;
+  slow.sum += Math.min(ms, 120); slow.count++; // One pause of the page weighs no more than a slow picture.
   if (late) slow.late++;
   if (slow.count < 50) return;
   const { sum, late: often, count } = slow;
@@ -820,17 +824,18 @@ function watchSpeed(ms, late) {
   if (sum / count > 21 && often > count / 2 && picture.pixelRatio > least) picture.resize(win.w, win.h, Math.max(least, picture.pixelRatio - 0.25));
 }
 
-/** One picture. First the state moves, then the scene and the charts are drawn, and the page is written last, so that the browser finds its style and its layout once. */
+/** One picture. First the state moves and the scene is drawn. Then the page is written, and the charts are drawn last, because their words make the browser find the style of the page. So it finds the style and the layout once. */
 function draw(now) {
   const dt = clamp((now - last) / 1000, 0.001, 0.1);
   watchSpeed(now - last, stage.picture.late);
   last = now;
-  if (!event) { running = false; return; }
+  if (!event || !win.w || !win.h) { running = false; return; } // A window without a size shows nothing. resize() starts again.
   const quick = calm.matches;
   const turns = page.hour_now !== page.hour;
   if (turns) {
-    const from = page.hour_now ?? page.hour;
-    page.hour_now = quick ? page.hour : from + clamp(page.hour - from, -dt / 0.9, dt / 0.9);
+    // The light keeps up with a finger, and it glides to a place that was tapped.
+    const from = page.hour_now ?? page.hour, way = page.hour - from;
+    page.hour_now = quick || Math.abs(way) < 0.002 ? page.hour : from + way * (1 - Math.exp(-dt * (hours.held ? 18 : 5)));
     stage.setHour(page.hour_now);
     setLook(page.hour_now);
   }
@@ -856,10 +861,8 @@ function draw(now) {
     lean: page.view === "above" && !wide() ? 0.86 * page.outside : 0, height: win.h * (page.view === "above" ? (wide() ? 0.095 : 0.062) : 0.12) });
   stage.picture.render();
   busy = timeline.step(dt, quick) || busy;
-  timeline.draw();
-  if (charted()) charts.draw(page.metric);
 
-  if (turns) writeLook();
+  if (turns) { writeLook(); hours.draw(page.hour_now, page.hour); }
   if (document.body.classList.toggle("playing", race.playing) !== draw.playing) {
     draw.playing = race.playing;
     $("#play").setAttribute("aria-label", race.playing ? "Pause" : "Play");
@@ -870,7 +873,9 @@ function draw(now) {
   else if (day.moving) describe();
   speak();
   if (!texts) readTexts();
-  drawLabels(metre, sa, sb); // The names come last, because a new one is measured.
+  drawLabels(metre, sa, sb); // The names come after the other words, because a new one is measured.
+  timeline.draw();
+  if (charted()) charts.draw(page.metric);
 
   if (turns || race.playing || !race.settled || rig.moving || rig.loose > 0 || busy || follows || reveal < 1 || labels.restless) requestAnimationFrame(draw);
   else {
@@ -911,7 +916,7 @@ function drawLabels(metre, sa, sb) {
   const { stretch, slots } = race;
   if (!rig.moving && reveal === 1) for (const label of fixed) labels.put(label.key, label);
   const near = Math.hypot(sa.x - sb.x, sa.z - sb.z);
-  const carPx = 4.72 / metre;
+  const carPx = CAR.length / metre;
   const taken = [...texts];
   if (reveal === 1 && race.shutter > 0.3) {
     race.racing.forEach(({ run, state }, i) => {
@@ -952,7 +957,8 @@ for (const [view, name] of Object.entries(VIEWS)) {
   $("#dial").append(node);
 }
 const on = (selector, action) => { $(selector).onclick = () => act(action); };
-on("#play", () => (race.playing ? actions.pause() : actions.play()));
+const goOrStop = () => (race.playing ? actions.pause() : actions.play());
+on("#play", goOrStop);
 on("#rate", () => {
   const next = RATES[(RATES.findIndex(([r]) => r === race.rate) + 1) % RATES.length];
   [race.rate, $("#rate").textContent] = next;
@@ -967,12 +973,16 @@ on("#next", () => actions.brief(true));
 on("#brief .close", () => actions.brief(false));
 on("#newer", () => see(store.list[0][0]));
 on("#event", () => menu($("#menu").hidden));
+$("#sun").onclick = () => { menu(false); hours.turn(!hours.open); }; // It does not stop the opening.
 on("#link button", () => store.connect());
 on("#add .close", () => add(false));
 document.querySelectorAll("#live .who").forEach((node, i) => { node.onclick = () => act(() => { page.armed = i; describe(); }); });
 $("#gl").addEventListener("pointerdown", () => { page.opening = null; });
 $("#gl").addEventListener("pointermove", (e) => { if (e.pointerType === "mouse" && !e.buttons) $("#gl").classList.toggle("over", Boolean(labels.under(e.clientX, e.clientY))); });
-document.addEventListener("pointerdown", (e) => { if (!$("#menu").hidden && !e.target.closest("#menu, #event, #gl")) menu(false); });
+document.addEventListener("pointerdown", ({ target }) => { // The scene closes both with a tap, so that a drag can turn the view beside them.
+  if (!$("#menu").hidden && !target.closest("#menu, #event, #gl")) menu(false);
+  if (!target.closest("#hours, #sun, #gl")) hours.turn(false);
+});
 document.addEventListener("paste", (e) => {
   const copy = parsed(e.clipboardData.getData("text"));
   if (e.target.id === "planText" && !copy?.race_day) return;
@@ -982,6 +992,7 @@ document.addEventListener("paste", (e) => {
 $("#paste").addEventListener("input", (e) => { e.target.value = ""; }); // Only a paste counts here.
 addEventListener("keydown", (e) => {
   if (e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key === "Escape" && hours.open) { hours.turn(false); return $("#sun").focus(); }
   if (e.key === "Escape") return act(() => {
     if (!$("#menu").hidden) menu(false);
     else if (!$("#add").hidden) { if (store.list.length) add(false); }
@@ -990,7 +1001,7 @@ addEventListener("keydown", (e) => {
   });
   if (e.target.tagName === "TEXTAREA" || !event) return;
   const move = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-  if (e.key === " " && e.target.tagName !== "BUTTON") { e.preventDefault(); $("#play").click(); }
+  if (e.key === " " && e.target.tagName !== "BUTTON") { e.preventDefault(); page.opening = null; goOrStop(); } // The path of the sun stays open, because the race goes on beside it.
   else if (move && e.shiftKey) act(() => stepCorner(move));
   else if (move) { e.preventDefault(); act(() => { race.playing = false; race.seek(race.clock + move * 0.1); wakeUp(); }); }
 });

@@ -2,42 +2,43 @@
 import * as THREE from "three";
 import { AIR, AIR_GLSL, setLight, setWest } from "./light.js";
 import { setInk } from "./ink.js";
-import { Ground, HEADLIGHTS, LIGHTS, REACH } from "./ground.js";
+import { Ground, HEADLIGHTS, LIGHTS, REACH, SHADE, SHADOWS } from "./ground.js";
 import { Sky } from "./sky.js";
 import { Place } from "./place.js";
 
-const WEST = 0.42; // The sun goes down beside the far end of the runway.
+const WEST = -1.6; // The sun goes down beside the far end of the runway.
 
-export class NightScene {
+export class Airfield {
   constructor(canvas) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
     this.renderer.toneMapping = THREE.NoToneMapping; // Every shader makes its own picture from the light.
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace; // So a program serves both the page and the picture on the road.
     this.renderer.info.autoReset = false;
     this.scene = new THREE.Scene();
+    this.scene.matrixWorldAutoUpdate = false; // It is done once for each picture, and up to three pictures of the scene are drawn for it.
     this.camera = new THREE.PerspectiveCamera(35, 1, 0.4, REACH);
     this.mirrorCamera = new THREE.PerspectiveCamera(35, 1, 0.4, REACH);
     this.mirrorCamera.layers.set(1);
     this.mirror = new THREE.WebGLRenderTarget(8, 8, { depthBuffer: true, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }); // The rough road needs a blurred picture.
+    this.shades = new THREE.WebGLRenderTarget(8, 8, { depthBuffer: false }); // How much light the shadows leave on the ground.
     this.lamps = {
       uLamp: { value: Array.from({ length: LIGHTS }, () => new THREE.Vector4(1e5, 1e5, 0, 1)) },
       uLampColor: { value: Array.from({ length: LIGHTS }, () => new THREE.Vector4(1, 1, 1, 0)) },
     };
     this.view = { ...AIR, uPixels: { value: new THREE.Vector2(1, 1) }, uScale: { value: 1 } };
-    this.ground = new Ground(this.renderer, { ...this.view, ...this.lamps, uMirror: { value: this.mirror.texture }, uMirrored: { value: 0 } });
-    this.view.uTile = this.ground.uniforms.uTile; // The stones of the road, which the paint of the lines shows too.
-    this.sky = new Sky(this.ground.uniforms.uTile, this.view);
+    this.ground = new Ground(this.renderer, { ...this.view, ...this.lamps, uMirror: { value: this.mirror.texture }, uMirrored: { value: 0 }, uShades: { value: this.shades.texture } });
+    this.sky = new Sky(this.renderer, this.view);
     this.sky.lamps.layers.enable(1);
-    this.place = new Place(this.ground.uniforms.uTile, this.view);
+    this.place = new Place(this.view);
     this.course = new THREE.Group().add(this.#cones(), this.#coneShadows(), this.#gate(false), this.#gate(true));
     this.scene.add(this.sky.group, this.ground.mesh, this.place.group, this.course);
     this.pixelRatio = 1;
     this.drawn = null; // The mark at the end of the last picture.
-    this.setHour(0);
+    this.setHour(0.5);
   }
 
-  /** Build all programs side by side and draw one triangle of everything, also of what comes later. The first use of a program takes long, because the page waits for its values and some graphics cards finish it only then. Here nobody sees that. */
-  async prepare() {
+  /** Build all programs side by side and draw one triangle of everything, also of what comes later. The first use of a program takes long, because the page waits for its values and some graphics cards finish it only then. Here nobody sees that. `meanwhile` is work of the page that does not need the programs. */
+  async prepare(meanwhile) {
     const { renderer, scene, camera, mirror, mirrorCamera } = this, all = new THREE.Group();
     const none = new THREE.BufferAttribute(new Float32Array(0), 3); // Some shapes come with the first event, but a program must know that they will have places.
     scene.traverse((o) => {
@@ -46,17 +47,18 @@ export class NightScene {
       shape.setDrawRange(0, 3);
       all.add(Object.assign(o.clone(false), { geometry: shape, count: 1, visible: true, frustumCulled: false }));
     });
-    await Promise.all([this.ground.prepare(), renderer.compileAsync(all, camera)]);
-    for (const [target, eye] of [[mirror, mirrorCamera], [null, camera]]) { renderer.setRenderTarget(target); renderer.render(all, eye); }
+    const built = Promise.all([this.ground.prepare(), this.sky.prepare(), renderer.compileAsync(all, camera)]);
+    meanwhile();
+    await built;
+    for (const [target, eye, layer] of [[mirror, mirrorCamera, 1], [this.shades, camera, SHADOWS], [null, camera, 0]]) { eye.layers.set(layer); renderer.setRenderTarget(target); renderer.render(all, eye); }
     this.#mark();
     while (this.late) await new Promise(requestAnimationFrame);
   }
 
-  /** Set the hour, from 0 for the last light of the evening to 1 for a clear day. It may be called for every picture. */
+  /** Set the hour, from 0 for the clear day to 1 for the night. It may be called for every picture. */
   setHour(hour) {
-    this.hour = Math.min(1, Math.max(0, hour));
-    setLight(this.hour);
-    setInk(this.hour);
+    setLight(hour);
+    setInk(hour);
   }
 
   /** Put the runway, the cones and the gates of an event on the ground. Only shapes and values change, so no event waits for a program. */
@@ -80,21 +82,21 @@ export class NightScene {
 
   #coneShape() {
     const sides = 12;
-    const profile = [[0.145, 0.028], [0.112, 0.125], [0.066, 0.29], [0.026, 0.435], [0.012, 0.45]];
-    const [position, normal] = [[], []];
-    const at = (k, j) => { const a = k / sides * Math.PI * 2; return [Math.sin(a) * profile[j][0], profile[j][1], Math.cos(a) * profile[j][0]]; };
-    const out = (k) => { const a = k / sides * Math.PI * 2; return [Math.sin(a) * 0.965, 0.262, Math.cos(a) * 0.965]; };
+    const profile = [[0.145, 0.028], [0.112, 0.125], [0.066, 0.29], [0.026, 0.435], [0, 0.452]];
+    const [position, normal, index] = [[], [], []];
     for (let k = 0; k < sides; k++) {
-      for (let j = 0; j < profile.length - 1; j++) {
-        for (const [p, q] of [[k, j], [k + 1, j], [k + 1, j + 1], [k, j], [k + 1, j + 1], [k, j + 1]]) { position.push(...at(p, q)); normal.push(...out(p)); }
-      }
-      position.push(...at(k, 4), ...at(k + 1, 4), 0, 0.452, 0);
-      normal.push(...out(k), ...out(k + 1), 0, 1, 0);
+      const a = k / sides * Math.PI * 2, [s, c] = [Math.sin(a), Math.cos(a)], next = (k + 1) % sides * profile.length;
+      profile.forEach(([r, y], j) => {
+        position.push(s * r, y, c * r); normal.push(s * 0.965, 0.262, c * 0.965);
+        const [p, q] = [k * profile.length + j, next + j];
+        if (j < profile.length - 1) index.push(p, q, q + 1, p, q + 1, p + 1);
+      });
     }
-    const base = new THREE.BoxGeometry(0.36, 0.028, 0.36).translate(0, 0.014, 0).toNonIndexed();
+    const base = new THREE.BoxGeometry(0.36, 0.028, 0.36).translate(0, 0.014, 0), before = position.length / 3;
     position.push(...base.attributes.position.array);
     normal.push(...base.attributes.normal.array);
-    const g = new THREE.InstancedBufferGeometry();
+    index.push(...Array.from(base.index.array, (i) => before + i));
+    const g = new THREE.InstancedBufferGeometry().setIndex(index);
     g.setAttribute("position", new THREE.Float32BufferAttribute(position, 3));
     g.setAttribute("normal", new THREE.Float32BufferAttribute(normal, 3));
     g.setAttribute("cone", new THREE.InstancedBufferAttribute(new Float32Array(4), 4)); // The places come with an event.
@@ -155,7 +157,7 @@ export class NightScene {
     return mesh;
   }
 
-  /** The shadows of the cones. In the evening they lie away from the headlights and turn while a car goes by. In the day they lie away from the sun. */
+  /** The shadows of the cones. They lie away from the sun, or at night from the moon, and in the evening also away from the headlights, where they turn while a car goes by. */
   #coneShadows() {
     const g = new THREE.InstancedBufferGeometry();
     const [corner, lamp] = [[], []];
@@ -164,38 +166,38 @@ export class NightScene {
     g.setAttribute("lamp", new THREE.Float32BufferAttribute(lamp, 1));
     g.setAttribute("cone", new THREE.InstancedBufferAttribute(new Float32Array(3), 3));
     const mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
-      uniforms: { ...this.lamps, ...this.view }, transparent: true, depthWrite: false,
+      uniforms: { ...this.lamps, ...this.view }, ...SHADE,
       vertexShader: `
-        attribute float lamp; attribute vec3 cone; varying vec2 k; varying float a; varying float soft; uniform vec2 uPixels; uniform float uScale, uNight; uniform vec3 uSun;
+        attribute float lamp; attribute vec3 cone; varying vec2 k; varying vec3 form; varying vec3 left; uniform vec2 uFall, uPixels; uniform float uScale, uNight;
         ${HEADLIGHTS}
         void main() {
-          vec2 away; float reach, wide = .16;
+          vec2 away; float reach, wide = .15, shown = 1.0;
           if (lamp > ${LIGHTS}.0 - .5) {
             vec4 at = viewMatrix * vec4(cone.x, 0.0, cone.y, 1.0);
             float grow = clamp(6.5 * uScale / max(.45 * projectionMatrix[1][1] * uPixels.y * .5 / max(1.0, -at.z), .001), 1.0, 9.0);
-            away = -normalize(uSun.xz); reach = grow * cone.z * min(4.0, .45 * length(uSun.xz) / max(uSun.y, .05)); wide *= grow;
-            a = smoothstep(.02, .15, uSun.y) * .78; soft = .5;
+            away = normalize(uFall); reach = sqrt(grow) * cone.z * .45 * length(uFall); wide *= grow;
+            left = vec3(0.0, 1.0, 1.0); form = vec3(.02 * grow, .012 * reach, .92);
           } else {
             vec4 l = lamp < .5 ? uLamp[0] : uLamp[1]; float on = lamp < .5 ? uLampColor[0].a : uLampColor[1].a;
             away = cone.xy - l.xy; float d = length(away); away /= max(d, .01);
-            a = on * uNight * smoothstep(.02, .3, beam(l, cone.xy)) * smoothstep(.8, 2.5, d) * .85; soft = 1.0;
-            reach = cone.z * min(9.0, .45 * d / .28);
-            wide = .15 + .16 * position.y * reach / 3.0;
+            shown = on * uNight * smoothstep(.02, .3, beam(l, cone.xy)) * smoothstep(.8, 2.5, d);
+            reach = cone.z * min(9.0, .45 * d / .28); left = vec3(1.0, 1.0, 1.0 - shown); form = vec3(.02, .10, 0.0);
           }
-          vec2 q = cone.xy + away * position.y * reach + vec2(-away.y, away.x) * position.x * wide;
-          k = position.xy;
+          float room = wide + form.x + form.y;
+          k = vec2(position.x * room / wide, position.y * 1.06); form.xy /= wide;
+          vec2 q = cone.xy + away * (k.y * reach - .04) + vec2(-away.y, away.x) * position.x * room;
           gl_Position = projectionMatrix * viewMatrix * vec4(q.x, 0.0, q.y, 1.0);
-          if (a < .01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          if (shown < .01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         }`,
-      fragmentShader: `varying vec2 k; varying float a; varying float soft;
+      fragmentShader: `varying vec2 k; varying vec3 form; varying vec3 left;
         void main() {
-          float beamed = smoothstep(1.0, .55, abs(k.x)) * (1.0 - k.y);
-          float sunny = smoothstep(.16, -.16, abs(k.x) - (1.0 - k.y) * .9) * smoothstep(1.0, .8, k.y);
-          gl_FragColor = vec4(vec3(.005, .008, .016), a * mix(sunny, beamed, step(.75, soft)));
+          // The shadow of the sun is as narrow as the cone at each height, and its edge gets softer on the way. The one of a lamp fades instead.
+          float wide = 1.0 - form.z * k.y, soft = form.x + form.y * k.y + .5 * fwidth(k.x), fade = form.z > 0.0 ? 1.0 : 1.0 - k.y;
+          gl_FragColor = vec4(mix(vec3(1.0), left, smoothstep(wide + soft, wide - soft, abs(k.x)) * smoothstep(1.06, .9, k.y) * fade), 1.0);
         }`,
     }));
     mesh.frustumCulled = false;
-    mesh.renderOrder = 1;
+    mesh.layers.set(SHADOWS);
     return mesh;
   }
 
@@ -229,8 +231,9 @@ export class NightScene {
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height, false);
     const [w, h] = [Math.round(width * pixelRatio), Math.round(height * pixelRatio)];
-    this.mirrorShare = Math.min(0.5, 620 / Math.max(w, h));
+    this.mirrorShare = Math.min(0.5, 420 / Math.max(w, h)); // The rough road looks only at soft copies of this picture, so it can be small.
     this.mirror.setSize(Math.round(w * this.mirrorShare), Math.round(h * this.mirrorShare));
+    this.shades.setSize(Math.min(w, width), Math.min(h, height));
     this.camera.aspect = width / height;
     this.view.uPixels.value.set(w, h);
     this.view.uScale.value = pixelRatio;
@@ -240,11 +243,19 @@ export class NightScene {
   render() {
     const { camera, renderer } = this;
     renderer.info.reset();
+    this.scene.updateMatrixWorld();
     camera.updateMatrixWorld();
     const e = camera.matrixWorld.elements;
     const flat = 1 - Math.min(1, Math.max(0, (e[9] - 0.30) / 0.22)); // e[9] is how steeply the camera looks down.
     const mirrored = this.ground.uniforms.uMirrored.value = flat * AIR.uNight.value;
     if (mirrored > 0.004) this.#mirror(e);
+    renderer.setClearColor(0xffffff);
+    camera.layers.set(SHADOWS);
+    renderer.setRenderTarget(this.shades);
+    renderer.render(this.scene, camera);
+    renderer.setRenderTarget(null);
+    camera.layers.set(0);
+    renderer.setClearColor(0x000000);
     renderer.render(this.scene, camera);
     this.#mark();
   }

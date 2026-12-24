@@ -60,8 +60,8 @@ export class Charts {
     const { stretch, a, b, solo } = race;
     const { from, to } = line.view;
     const range = [Math.max(0, Math.floor(line.station(0))), Math.min(race.event.course.stations.length - 1, Math.ceil(line.station(W)))]; // The first and the last metre that is shown.
-    const rows = this.curves.draw([stretch, a, b, metric, ink, from, to], (p) => this.#curves(p, metric, range));
-    const places = this.words.draw([stretch.kind, solo, metric, ink, rows[0].min, rows[0].max], (p) => this.#words(p, rows));
+    const rows = this.curves.draw([stretch, a, b, metric, ink.text, from, to], (p) => this.#curves(p, metric, range));
+    const places = this.words.draw([stretch.kind, solo, metric, ink.text, rows[0].min, rows[0].max], (p) => this.#words(p, rows));
     const xa = clamp(line.x(race.slots[0].station), 0, W);
     pen.resetTransform();
     pen.clearRect(0, 0, canvas.width, canvas.height);
@@ -187,7 +187,7 @@ export class Charts {
     if (!size) return;
     const [m, g] = [size / 2, size / 2 / 1.42];
     const at = (lat, lon) => [m + lat * g, m + lon * g];
-    this.circles.draw([race.a, race.b, ink, ...range], (p) => this.#circles(p, range, m, g, at));
+    this.circles.draw([race.a, race.b, ink.text, ...range], (p) => this.#circles(p, range, m, g, at));
     pen.resetTransform();
     pen.clearRect(0, 0, ring.width, ring.height);
     this.circles.show(pen);
@@ -206,8 +206,7 @@ export class Charts {
       pen.fillStyle = r ? ink.paintB : ink.paintA; pen.beginPath(); pen.arc(...at(state.lat, state.lon), r ? 5 : 6, 0, 7); pen.fill();
       pen.strokeStyle = ink.rim; pen.lineWidth = 1.5; pen.stroke();
     });
-    pen.fillStyle = ink.quiet;
-    pen.fillText("Brakes", m, m - g - 8);
-    pen.fillText("1 g", m + g * 0.71 + 13, m + g * 0.71 + 8);
+    print(pen, "Brakes", m, m - g - 8, ink.quiet);
+    print(pen, "1 g", m + g * 0.71 + 13, m + g * 0.71 + 8, ink.quiet);
   }
 }

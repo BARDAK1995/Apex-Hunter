@@ -1343,18 +1343,32 @@ await check("The race-day page fits every screen and refuses what is no copy", a
   }
   await paste(JSON.stringify({ race_day: 3, runs: [] }));
   await until("The refusal", async () => (await said("#said")).startsWith("This copy comes from another version"));
+  // While a newer run waits, the header has one more button. Each button keeps its own place.
+  const first = await copyOfFirstRuns(CRAZYTAXIWAY, 10);
+  await paste(JSON.stringify(first));
+  await until("The first runs", () => subject(first.runs.at(-1)));
+  await race(first.runs.at(-2).label);
+  await deliver(await api(at(CRAZYTAXIWAY, "race-day")));
+  await until("The button for the new run", () => exists("#newer:not([hidden])"));
+  for (const [width, height] of [[320, 640], [360, 740], [390, 844], [844, 390], [1024, 768], [1920, 1080]]) {
+    await setScreen(width, height);
+    assert.deepEqual(await page(() => {
+      const parts = ["event", "newer", "sun", "next"].map((id) => [id, document.getElementById(id).getBoundingClientRect()]);
+      return parts.filter(([, { left, right, width: wide }], i) => wide < 30 || left < 0 || right > innerWidth || parts.slice(i + 1).some(([, next]) => right > next.left + 0.5)).map(([id]) => id);
+    }), [], `The header at ${width} pixels`);
+  }
   for (const event of [CRAZYTAXIWAY, BACK_TO_SCHOOL, SALEM]) {
     await paste(JSON.stringify(await api(at(event, "race-day"))));
     await until(event, async () => (await said("#said")).startsWith(`${event} is here`) && await said("#event") === event && await has("ready"));
-    for (const [width, height] of [[360, 740], [390, 844], [844, 390], [1024, 768], [1280, 800], [1920, 1080]]) {
+    for (const [width, height] of [[320, 640], [360, 740], [375, 667], [390, 844], [844, 390], [1024, 768], [1280, 800], [1920, 1080]]) {
       await setScreen(width, height);
-      for (const part of ["#after", "#charts", "#next", "#brief .close", "#leave"]) {
+      for (const part of ["#after", "#charts", "#next", "#brief .close", "#leave", "#sun"]) {
         await click(part);
         await sleep(60);
         const wrong = await page(() => [...document.querySelectorAll("body *")].filter((el) => {
           if (el.closest("svg, #labels, #menu, #said") || !el.getClientRects().length || getComputedStyle(el).visibility === "hidden") return false;
-          const { left, right, bottom } = el.getBoundingClientRect();
-          if (left < -0.5 || right > innerWidth + 0.5 || (bottom > innerHeight + 1 && !el.closest("#brief"))) return true;
+          const { left, right, top, bottom } = el.getBoundingClientRect();
+          if (left < -0.5 || right > innerWidth + 0.5 || (top < -0.5 && !el.closest("#brief, .shade")) || (bottom > innerHeight + 1 && !el.closest("#brief"))) return true;
           return el.matches("#top button, #live *, #facts *, #bar button, .say *") && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== "inline";
         }).map((el) => el.id || el.className || `${el.tagName} ${el.textContent}`));
         assert.deepEqual(wrong, [], `${event} at ${width} x ${height} pixels after ${part}`);
@@ -1375,6 +1389,83 @@ await check("The race-day page fits every screen and refuses what is no copy", a
   await until("The newest event that is left", async () => await said("#event") === CRAZYTAXIWAY);
   await page(() => localStorage.clear());
   await calmly(false);
+});
+
+await check("The sun follows the finger, the light follows the sun, and a reload keeps the hour", async () => {
+  const load = await openRaceDay({ motion: true });
+  await paste(JSON.stringify(await api(at(CRAZYTAXIWAY, "race-day"))));
+  await until("The race", () => has("ready"));
+  const hour = () => page(async () => {
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); // The page shows a new hour with its next picture.
+    const { ariaValueNow, ariaValueText } = document.querySelector("#hours [role=slider]");
+    return [Number(ariaValueNow), ariaValueText];
+  });
+  const isOpen = () => page(() => document.getElementById("sun").ariaExpanded === "true" && document.querySelector("#hours [role=slider]").checkVisibility({ visibilityProperty: true }));
+  const words = () => page(() => (getComputedStyle(document.body).color.match(/\d+/g).slice(0, 3).every((v) => v > 128) ? "light" : "dark"));
+  /** How bright the middle of the picture is, from 0 to 255. */
+  const light = async () => {
+    const { data } = await send("Page.captureScreenshot", { format: "png", clip: { x: 340, y: 250, width: 600, height: 200, scale: 0.1 } });
+    return page(async (png) => {
+      const picture = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+      const pen = new OffscreenCanvas(picture.width, picture.height).getContext("2d");
+      pen.drawImage(picture, 0, 0);
+      const { data } = pen.getImageData(0, 0, picture.width, picture.height);
+      return data.reduce((sum, v, i) => sum + (i % 4 < 3 ? v : 0), 0) / data.length * 4 / 3;
+    }, data);
+  };
+  assert.deepEqual([await hour(), await words(), await isOpen()], [[50, "Sunset"], "light", false]);
+
+  // The opening goes on while the sun moves.
+  await click("#sun");
+  assert.ok(await isOpen(), "The path of the sun did not open.");
+  await page(() => document.querySelector("#hours [role=slider]").focus());
+  await press("End", 35);
+  assert.deepEqual(await hour(), [100, "Night"]);
+  await until("The view from the course", () => page(() => document.querySelector("[data-view=trackside]").ariaPressed === "true"));
+  if (await has("playing")) await click("#play");
+  await click("[data-view=above]");
+  if (!await isOpen()) await click("#sun");
+  await sleep(1500);
+  const night = await light();
+
+  const [left, right, top, bottom] = await page(() => { const box = document.querySelector("#hours [role=slider]").getBoundingClientRect(); return [box.left, box.right, box.top, box.bottom]; });
+  assert.ok(bottom - top >= 44, "The path is too low for a finger.");
+  const touch = (type, ...points) => send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y]) => ({ x, y })) });
+  await touch("touchStart", [right - 3, (top + bottom) / 2]);
+  const hours = [];
+  for (let k = 1; k <= 10; k++) {
+    await touch("touchMove", [right - 3 - (right - left - 6) * k / 10, (top + bottom) / 2]);
+    hours.push((await hour())[0]);
+  }
+  await touch("touchEnd");
+  assert.deepEqual(hours, [...hours].sort((a, b) => b - a), "The sun did not follow the finger.");
+  assert.deepEqual(await hour(), [0, "Day"]);
+  await until("The dark words of the day", async () => await words() === "dark");
+  await sleep(1500);
+  const day = await light();
+  assert.ok(day > 1.5 * night, `The middle of the picture has ${day.toFixed(0)} in the day and ${night.toFixed(0)} in the night.`);
+
+  await press("PageUp", 33);
+  await press("PageUp", 33);
+  assert.deepEqual(await hour(), [50, "Sunset"]);
+  await press("ArrowRight", 39);
+  const between = await hour();
+  assert.ok(between[0] > 50 && between[0] < 75, `The arrow led to ${between}.`);
+  await press("Escape", 27);
+  assert.deepEqual([await isOpen(), await page(() => document.activeElement.id)], [false, "sun"]);
+  await until("The end of the movement", still);
+  await click("#sun");
+  await click("#next");
+  assert.deepEqual([await isOpen(), await has("brief")], [false, true]);
+
+  await load();
+  await until("The race after a reload", () => has("ready"));
+  assert.deepEqual([await hour(), await words()], [between, "light"]);
+  await page(() => { for (const key of Object.keys(localStorage)) if (/hour/.test(key)) localStorage.setItem(key, "late"); });
+  await load();
+  await until("The race after a broken value", () => has("ready"));
+  assert.deepEqual(await hour(), [50, "Sunset"]);
+  return `The middle of the picture has ${day.toFixed(0)} of 255 in the day and ${night.toFixed(0)} in the night.`;
 });
 
 await check("Each picture of the race costs the browser little, and the page stays sharp", async () => {

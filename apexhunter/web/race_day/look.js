@@ -1,17 +1,17 @@
 /** The colours of the text and of the charts. They follow the hour of the scene. */
-import { inks } from "./ink.js";
+import { inks, isDark } from "./ink.js";
 
 /** `a` and `b` are the two runs as words and thin lines, and `paintA` and `paintB` are the same runs as surfaces. `rim` is the dark edge around a dot. */
 function colorsAt(hour) {
   const { a: paintA, b: paintB, aText: a, bText: b, ...rest } = inks(hour);
-  return { ...rest, a, b, paintA, paintB, halo: rest.ground, rim: hour < 0.5 ? rest.ground : rest.text };
+  return { ...rest, a, b, paintA, paintB, halo: rest.ground, rim: isDark(hour) ? rest.ground : rest.text };
 }
 
-export let ink = colorsAt(0);
+export let ink = colorsAt(0.5);
 let scheme = "dark";
 
-/** Take the colours of an hour from 0 (evening) to 1 (day). The charts use them at once, and writeLook brings them to the page. */
-export function setLook(hour) { ink = colorsAt(hour); scheme = hour < 0.5 ? "dark" : "light"; }
+/** Take the colours of an hour from 0 (day) to 1 (night). The charts use them at once, and writeLook brings them to the page. `ink` stays the same object while no colour changes, so the drawings that are kept know it. A drawing without paint needs only `ink.text`, because all words change together. */
+export function setLook(hour) { const next = colorsAt(hour); if (Object.keys(next).some((name) => next[name] !== ink[name])) ink = next; scheme = isDark(hour) ? "dark" : "light"; }
 
 /** Give a value to the style sheet. A value that the node has already is not written, because after a write the browser finds the style of the node and of everything in it again. */
 export function give(node, name, value) { if (node.style.getPropertyValue(name) !== value) node.style.setProperty(name, value); }

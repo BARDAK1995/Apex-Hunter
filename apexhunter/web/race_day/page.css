@@ -1,6 +1,6 @@
 /* The colours come from look.js, which follows the hour of the scene. */
 :root {
-  color-scheme: dark; /* The page opens in the evening. */
+  color-scheme: dark; /* The page opens at the sunset, if the browser keeps no other hour. */
   --side: 16px; --deck: 300px; --glide: cubic-bezier(.3, .9, .3, 1);
   --panel: color-mix(in srgb, var(--ground) 95%, transparent);
   --soft: color-mix(in srgb, var(--text) 10%, transparent);
@@ -10,7 +10,7 @@
 html, body { height: 100%; overflow: hidden; background: var(--ground); }
 body { font: 500 15px/1.35 Archivo, system-ui, sans-serif; color: var(--text); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; touch-action: none; } /* The fingers move the race and never the page. Only a box that scrolls allows more. */
 [hidden] { display: none !important; }
-button { font: inherit; color: inherit; background: none; border: 0; padding: 0; min-height: 44px; min-width: 44px; cursor: pointer; }
+button { font: inherit; color: inherit; text-shadow: inherit; background: none; border: 0; padding: 0; min-height: 44px; min-width: 44px; cursor: pointer; }
 :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 6px; }
 svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .won, .a { color: var(--a); }
@@ -22,8 +22,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .shade { position: fixed; left: 0; right: 0; pointer-events: none; }
 .shade.top { top: 0; height: 190px; background: linear-gradient(color-mix(in srgb, var(--ground) 82%, transparent), color-mix(in srgb, var(--ground) 52%, transparent) 50%, transparent); }
 .shade.bottom { bottom: 0; height: calc(var(--deck) + 44px); background: linear-gradient(transparent, color-mix(in srgb, var(--ground) 84%, transparent) 52px, color-mix(in srgb, var(--ground) 96%, transparent) 45%); transition: height .45s var(--glide); }
-body:not(.ready) :is(#deck, .say, .step, #place, #labels, #back, #next, .shade) { opacity: 0; pointer-events: none; }
-:is(#deck, .say, #place, #labels, #next, .shade) { transition: opacity .35s; }
+body:not(.ready) :is(#deck, .say, .step, #place, #labels, #back, #sun, #next, .shade) { opacity: 0; pointer-events: none; }
+:is(#deck, .say, #place, #labels, #sun, #next, #hours, .shade) { transition: opacity .35s; }
 
 #top { position: fixed; z-index: 4; top: 0; left: 0; right: 0; padding: max(4px, env(safe-area-inset-top)) calc(var(--side) - 4px) 0 var(--side); display: flex; align-items: center; gap: 4px; pointer-events: none; }
 #top button { pointer-events: auto; font-weight: 600; }
@@ -31,12 +31,35 @@ body:not(.ready) :is(#deck, .say, .step, #place, #labels, #back, #next, .shade) 
 #event span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #event span:empty + svg { display: none; }
 #event svg { width: 11px; flex: none; stroke-width: 2.2; }
+/* The sun is seen over the line of the horizon, and the moon under it. */
+#sun { display: grid; place-items: center; margin: 0 -4px; background: linear-gradient(currentColor, currentColor) center / 28px 2px no-repeat; filter: drop-shadow(0 0 3px var(--halo)) drop-shadow(0 0 1px var(--halo)); --up: calc(cos(var(--hour) * 180deg) * 8.5px); }
+#sun::before, #sun::after { content: ""; grid-area: 1 / 1; width: 12px; height: 12px; border-radius: 50%; translate: 0 calc(var(--up) * -1); }
+#sun::before { background: var(--sun); clip-path: inset(-9px -9px calc(7px - var(--up))); }
+#sun::after { background: currentColor; opacity: var(--night); clip-path: inset(calc(7px + var(--up)) -9px -9px); mask: radial-gradient(circle at 70% 30%, #0000 4.8px, #000 5.3px); }
+/* The sun turns from gold to orange until it sets, and then it becomes the moon. */
+#sun, #hours i { --sun: color-mix(in oklab, #ffb21f, #ff9544 min(100%, var(--hour) * 200%)); --night: clamp(0, (var(--hour) - .55) * 5, 1); }
+#sun, #newer, #next { flex: none; }
 #next, #newer, #back, #brief .play, #brief .save { padding: 0 17px; background: var(--text); color: var(--ground); border-radius: 22px; font-weight: 600; white-space: nowrap; }
 #top #newer { background: var(--paintA); color: var(--onA); font-weight: 650; }
-.brief #next { visibility: hidden; }
+.brief :is(#sun, #next) { visibility: hidden; }
 #link { position: fixed; z-index: 4; left: var(--side); right: var(--side); top: calc(max(4px, env(safe-area-inset-top)) + 42px); font-size: 13px; line-height: 1.25; text-shadow: var(--glow); }
 #link button { min-height: 32px; font-weight: 650; text-decoration: underline; }
-#link:not([hidden]) ~ :is(#place, .say) { translate: 0 34px; }
+#link:not([hidden]) ~ :is(#hours, #place, .say) { translate: 0 34px; }
+
+/* The path of the sun. On a phone it takes the place of the headline, and on a wide screen it stands under its button. It is as high as the free part of the scene allows. */
+#hours { position: fixed; z-index: 4; left: max(26px, 1.8em); right: max(26px, 1.8em); top: calc(max(4px, env(safe-area-inset-top)) + 64px); bottom: calc(var(--deck) + 12px); font-size: 14px; font-weight: 600; text-shadow: var(--glow); pointer-events: none; }
+@starting-style { #hours { opacity: 0; } }
+#hours div { position: relative; height: 100%; max-height: 110px; container-type: size; pointer-events: auto; cursor: grab; } #hours div:active { cursor: grabbing; }
+#hours div::before { content: ""; position: absolute; inset: -16px -26px; } /* A finger need not meet the line. */
+#hours div::after { content: ""; position: absolute; left: -26px; right: -26px; top: 50%; height: 1px; background: linear-gradient(90deg, transparent 10%, var(--text) 30% 70%, transparent 90%); opacity: .6; }
+#hours svg { position: absolute; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 0 3px var(--halo)); }
+#hours path { vector-effect: non-scaling-stroke; stroke-width: 1.5; }
+#hours span { position: absolute; left: calc(var(--at) * 100%); top: calc(50% - 50% * cos(var(--at) * 180deg)); transform: translate(-50%, calc(-50% + var(--aside) * 1.8em)); white-space: nowrap; }
+#hours i { position: absolute; z-index: 1; left: 0; top: 0; width: 24px; height: 24px; margin: -12px; border-radius: 50%; translate: calc(var(--hour) * 100cqw) calc((1 - cos(var(--hour) * 180deg)) * 50cqh); --light: color-mix(in oklab, var(--sun), #b9ccff calc(var(--night) * 100%)); background: radial-gradient(circle, color-mix(in oklab, var(--ground), var(--light) 24%) 11px, transparent 11.5px); box-shadow: 0 0 10px 1px color-mix(in srgb, var(--light) 65%, transparent), 0 0 34px 12px color-mix(in srgb, var(--light) 36%, transparent); }
+#hours i::before { content: ""; position: absolute; inset: 0; border-radius: 50%; --core: color-mix(in oklab, #fff3cf, #f4f6ff calc(var(--night) * 100%)); background: radial-gradient(circle, var(--core) 25%, color-mix(in oklab, var(--sun), var(--core) calc(20% + var(--night) * 80%)) 70%); mask: radial-gradient(circle at calc(150% - var(--night) * 80%) calc(-50% + var(--night) * 80%), #0000 10px, #000 10.6px); }
+#hours:not([hidden]) ~ #deck *, #hours:not([hidden]) ~ #deck *::before { transition: none; } /* The light changes colours with every picture, and a transition would begin again each time. */
+#hours div:focus-visible { outline: 0; } #hours div:focus-visible i { outline: 2px solid var(--text); outline-offset: 5px; }
+#hours:not([hidden]) ~ #grip { visibility: hidden; }
 
 #place { position: fixed; z-index: 4; left: var(--side); top: calc(max(4px, env(safe-area-inset-top)) + 40px); display: none; align-items: center; gap: 12px; color: var(--quiet); text-shadow: var(--glow); }
 .corner #place { display: flex; }
@@ -61,7 +84,7 @@ body:not(.ready) :is(#deck, .say, .step, #place, #labels, #back, #next, .shade) 
 #labels { position: fixed; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; }
 .label { position: absolute; left: 0; top: 0; opacity: 0; transition: opacity .2s; min-width: 0; min-height: 0; text-align: left; will-change: transform; pointer-events: none; }
 .label.on { opacity: 1; }
-.label .words { position: absolute; left: 0; top: 0; white-space: nowrap; display: flex; gap: 6px; padding: 2px 4px; font-size: 14px; line-height: 1.2; font-weight: 600; text-shadow: 0 0 3px var(--halo), 0 0 6px var(--halo), 0 1px 10px var(--halo); }
+.label .words { position: absolute; left: 0; top: 0; white-space: nowrap; display: flex; gap: 6px; padding: 2px 4px; font-size: 14px; line-height: 1.2; font-weight: 600; text-shadow: 0 0 2px var(--halo), 0 0 2px var(--halo), 0 0 3px var(--halo), 0 0 6px var(--halo), 0 1px 10px var(--halo); }
 .label i { position: absolute; left: 0; top: -.5px; width: 1px; height: 1px; background: color-mix(in srgb, var(--text) 75%, transparent); transform-origin: 0 50%; }
 .label .dim { font-weight: 600; }
 .label.tag .words { font-size: 13px; }
@@ -196,10 +219,18 @@ textarea { width: 100%; font: 500 17px/1.35 Archivo, system-ui, sans-serif; colo
   #dial button { padding: 0 7px; } #dial button::after { left: 7px; right: 7px; }
 }
 @media (max-width: 799px) and (min-height: 560px) { .brief :is(#deck, .say, .step, #back, #place) { opacity: 0; visibility: hidden; } }
+@media (max-width: 799px), (max-height: 559px) { #hours:not([hidden]) ~ :is(.say, .step, #place) { opacity: 0; visibility: hidden; } }
 @media (max-width: 799px) and (max-height: 760px) {
+  .corner .say .play:not([hidden]) { margin-left: 32px; } /* The way to the corner before stands at the edge. */
   .say h1 { font-size: 23px; } #time, .corner #time { height: 88px; } #day .plot { height: 62px; } .run { --room: 14px; } #traces { height: 190px; }
 }
-@media (max-width: 374px) { #dial button { padding: 0 5px; } #charts { padding: 0 4px; } #next { padding: 0 12px; } }
+/* Over open charts the picture of a small phone is too low for the arrows. A swipe and a tap on the strip do the same. */
+@media (max-width: 799px) and (max-height: 779px) { .charts .step { display: none; } }
+@media (max-width: 374px) {
+  #views { font-stretch: 85%; } #dial button, #charts { padding: 0 4px; } :is(#dial button, #charts)::after { left: 4px; right: 4px; } #newer, #next { padding: 0 12px; }
+  .run[data-side=left] .value { left: calc(50% + 11px); } .run[data-side=right] .value { left: calc(50% - 12px); }
+}
+@media (max-width: 339px) { #facts { column-gap: 6px; } #facts b { font-size: 15px; margin-right: 6px; } }
 
 @media (min-width: 800px) {
   :root { --side: clamp(24px, 2.6vw, 48px); }
@@ -229,7 +260,7 @@ textarea { width: 100%; font: 500 17px/1.35 Archivo, system-ui, sans-serif; colo
   #grip { width: 190px; height: 190px; right: var(--side); bottom: auto; top: 76px; }
   #brief { left: auto; top: 0; width: 460px; height: auto; border-radius: 0; transform: translateX(102%); }
   #brief { --above: 24px; --before: 38px; --after: 34px; } #brief .body { padding-bottom: 40px; } #brief .close { right: 20px; top: 16px; }
-  .brief #deck { right: 460px; } .brief #views { left: calc((100vw - 460px) / 2); } .brief #next { display: none; }
+  .brief #deck { right: 460px; } .brief #views { left: calc((100vw - 460px) / 2); } .brief :is(#sun, #next) { display: none; }
   #brief .fix h3 { font-size: 33px; } #brief h3 { font-size: 23px; }
   .brief :is(#day, #facts) { display: none; } .charts #facts { display: none; }
   .charts .say h1 { font-size: 30px; line-height: 1.08; }
@@ -240,7 +271,10 @@ textarea { width: 100%; font: 500 17px/1.35 Archivo, system-ui, sans-serif; colo
 @media (min-width: 800px) and (max-height: 880px) { .charts .say .play, .charts .say .more p:nth-child(n+3) { display: none; } }
 /* Where the brief stands on the right, the notice about a new run stands on it, beside the way to close it. */
 @media (min-width: 800px), (max-height: 559px) { .brief #top { z-index: 7; } .brief #newer { position: fixed; top: 6px; right: 62px; } }
-@media (min-width: 800px) and (min-height: 560px) { .brief #newer { top: 16px; right: 78px; } }
+@media (min-width: 800px) and (min-height: 560px) {
+  .brief #newer { top: 16px; right: 78px; }
+  #hours { left: auto; right: calc(var(--side) + 18px); top: 78px; width: 360px; font-size: 15px; }
+}
 @media (min-width: 1361px) and (max-width: 1600px) { #day { width: calc(var(--runs, 11) * 36px); } #facts i { display: none; } }
 @media (min-width: 800px) and (max-width: 1360px) and (min-height: 560px) {
   #live { gap: 16px; } #live .gap { min-width: 124px; } #live .gap b { font-size: 42px; } #live .who { min-width: 80px; }
@@ -253,16 +287,17 @@ textarea { width: 100%; font: 500 17px/1.35 Archivo, system-ui, sans-serif; colo
 @media (max-height: 559px) {
   .say { top: 44px; right: auto; max-width: calc(40vw - var(--side)); } .corner .say { top: 74px; } #place { top: 36px; }
   .say h1 { font-size: 22px; line-height: 1.06; } .say .more { font-size: 14px; } .say .more p:nth-child(n+4) { display: none; } .say .play { display: none; }
-  .corner .say .play:not([hidden]) { display: inline-flex; min-height: 34px; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; } .say .play svg { display: none; }
+  .corner .say .play:not([hidden]) { display: inline-flex; margin: -5px 0; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; } .say .play svg { display: none; }
   #deck { grid-template-columns: 48px 44px auto minmax(0, 1fr) auto; grid-template-areas: "live live live time day" "play rate views time day"; gap: 2px 10px; align-items: end; padding-bottom: 4px; }
   #live { grid-area: live; grid-template-columns: auto auto auto; gap: 12px; } #live .gap { min-width: 84px; order: -1; text-align: left; } #live .gap b { font-size: 26px; } #live .gap span { font-size: 13px; }
-  #live .who { min-width: 58px; min-height: 40px; text-align: left; } #live .b .name { margin-left: 0; } #live .who b { font-size: 19px; }
+  #live .who { min-width: 58px; min-height: 44px; text-align: left; } #live .b .name { margin-left: 0; } #live .who b { font-size: 19px; }
   #time, .corner #time { grid-area: time; height: 92px; } #day { grid-area: day; width: calc(var(--runs, 11) * 21px); min-width: 0; } #day .plot { height: 66px; } #day .note { display: none; } #day .head { justify-content: flex-end; } .run { --room: 16px; } .run b { font-size: 13px; }
   #bar { display: contents; } #play { grid-area: play; margin: 0; align-self: end; } #rate { grid-area: rate; margin: 0; align-self: end; } #views { grid-area: views; position: static; transform: none; gap: 0; } #dial button { padding: 0 6px; } #charts { display: none; }
   .run .value { font-size: 12px; } .run[data-side=left] .value { left: calc(50% + 8px); } .run[data-side=right] .value { left: calc(50% - 8px); }
-  .corner #facts { position: fixed; left: var(--side); bottom: calc(var(--deck) + 2px); width: calc(40vw - var(--side) - 8px); grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; padding: 0; }
+  .corner #facts { text-shadow: var(--glow); position: fixed; left: var(--side); bottom: calc(var(--deck) + 2px); width: calc(40vw - var(--side) - 8px); grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; padding: 0; }
   #facts div { display: flex; align-items: baseline; font-size: 13px; } #facts span { flex: 1; } #facts :is(small, i) { display: none; } #facts b { display: inline; font-size: 14px; margin: 0 0 0 7px; }
   #brief { top: 0; height: auto; left: auto; width: min(460px, 60vw); border-radius: 0; transform: translateX(102%); }
   .brief :is(#deck, .say, #place, #back) { visibility: hidden; }
+  #hours { left: 34px; right: auto; width: calc(40vw - 52px); }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }

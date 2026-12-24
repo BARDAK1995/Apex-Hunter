@@ -163,6 +163,10 @@ The first command checks the reconstruction and the app on small synthetic data 
 
 Apex Hunter is not affiliated with or endorsed by Tesla, Inc. The SEI field schema follows [teslamotors/dashcam](https://github.com/teslamotors/dashcam).
 
+## Credits
+
+The car on the race-day page is drawn with surfaces of our own. Its proportions were measured on drawings of [2024 Tesla Model 3](https://sketchfab.com/3d-models/2024-tesla-model-3-fd22be415215453693d67e33aa7812d0) by RBLXSupercars, which brandonleong28 shared under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and they were compared with photographs from Wikimedia Commons. The page loads [three.js](https://threejs.org) (MIT License) and the font [Archivo](https://fonts.google.com/specimen/Archivo) (SIL Open Font License).
+
 ## License
 
 The code is under the MIT License ([LICENSE](LICENSE)). The demo event data and the screenshots in `docs/images` are under CC BY 4.0 ([LICENSE-DATA](LICENSE-DATA)).

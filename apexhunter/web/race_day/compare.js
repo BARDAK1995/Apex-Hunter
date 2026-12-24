@@ -2,7 +2,7 @@
  * What two runs did differently, in numbers and in words. Every value is measured, or the difference of two measured values.
  * The words say what was different. They do not claim a cause.
  */
-import { conePenalty, distanceIn, lapDelta, speedIn } from "../js/measure.js";
+import { distanceIn, lapDelta, speedIn } from "../js/measure.js";
 import { sameBraking } from "./data.js";
 
 const STRETCH = 3; // A driver can work on one place at a time, so a stretch has at most three sections.
