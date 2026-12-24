@@ -2,7 +2,7 @@
 
 Apex Hunter is a local Python app with a browser interface that analyses autocross runs from Tesla dashcam (TeslaCam) clips.
 
-For Mastering autocross courses, learning getting better faster
+It helps you to learn an autocross course and to get faster from run to run.
 
 ![The Next run tab after Run 11 at CrazyTaxiway, with the result of the last fix, the stretch to fix, what to keep, the run to beat and the plan for the next run](docs/images/next_run.jpg)
 
@@ -57,7 +57,7 @@ The overlay in this video shows the time of that version, 50.677 s. The present 
 
 ## Included data
 
-The repository includes processed data from three autocross events. demo runs
+The repository includes processed data from three autocross events as a demo.
 
 | Date | Event folder | Runs | Course length | Mapped cones | Best run | Optimal lap |
 |---|---|---|---:|---:|---:|---:|

@@ -73,8 +73,8 @@ The copy goes to your Claude account when you paste it. It holds:
 
 - the name and the date of the event, and the times when its clips were recorded,
 - the times, official times, cones, cone flags and DNF marks of the runs,
-- the course line, the cones and the path of the car in metres, the segments and the braking zones,
-- the speed, acceleration, accelerator, brake and steering of each run,
+- the course line, the start and finish lines, the cones and the path of the car in metres, the segments and the braking zones,
+- the speed, acceleration, accelerator, brake, steering, direction and tilt of the car in each run,
 - your plans from the app.
 
 It holds no video, no file or folder names of clips, and no latitude or longitude.
@@ -134,7 +134,7 @@ An official count above zero in this file settles the camera flags of that run. 
 | `reported-results.json` | Official results that you write by hand |
 | `timing_sightings.json` | Positions of the timing heads in single frames, marked by hand. With this file the side cameras time the gates. The app reads it and has no tool to make it. |
 | `landmark_sightings.json` | Positions of single cones in single frames, marked by hand. The app reads it and has no tool to make it. |
-| `rear-lens.json` | A rear camera calibration of your own. Without it the app uses the one in the code. |
+| `rear-lens.json` | A rear camera calibration of your own. Without it the app uses the one in the code. Marks from the rear camera in `landmark_sightings.json` need this file with its `mount`. |
 
 An entry changes the ranking and the **Next run** tab at once. The segments, the coaching and the optimal lap follow a few seconds later, because the app recalculates them in the background. That needs the caches of the last processing. A fresh clone has none. The app then keeps your entry and says that those parts stay as they were until you process the event again. The same happens after a processing that was interrupted. When you clear an entry, its old value stays on the page until the recalculation ends.
 

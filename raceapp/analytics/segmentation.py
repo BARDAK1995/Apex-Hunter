@@ -54,8 +54,6 @@ def build_consensus_profile(
     lon_med = nanmed("lon_g_smooth", 0.0)
     v_med = nanmed("speed_mps", 0.0)
     kap_med = nanmed("curvature_1pm", 0.0)
-    steer_med = nanmed("steer_deg", 0.0)
-    pedal_med = nanmed("throttle_pct", 0.0)
     # Fraction of runs applying mechanical brake at station s
     if runs:
         bmat = np.vstack([r["brake"] for r in runs])
@@ -87,8 +85,6 @@ def build_consensus_profile(
         "lon_med": lon_med,
         "v_med": v_med,
         "kap_med": kap_blend,
-        "steer_med": steer_med,
-        "pedal_med": pedal_med,
         "brk_frac": brk_frac,
         "lat_sm": lat_sm,
         "lon_sm": lon_sm,
@@ -314,7 +310,6 @@ def _group_features(atoms: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "apex_m": min_v_atom["apex_m"],
                     "direction": "alternating",
                     "heading_change_deg": round(sum(a["heading_change_deg"] for a in grp), 1),
-                    "total_abs_heading_deg": round(sum(abs(a["heading_change_deg"]) for a in grp), 1),
                     "apex_radius_m": round(min(radii), 1) if radii else None,
                     "turn_count": sl_len,
                     "sub_turns": [_clean_sub_turn(a, k + 1) for k, a in enumerate(grp)],
@@ -522,7 +517,6 @@ def _tile_course_contiguously(features: list[dict[str, Any]], prof: dict[str, np
     # Filter any zero-length artifacts and assign clean IDs + descriptive names
     final: list[dict[str, Any]] = []
     slalom_num = 0
-    corner_num = 0
     straight_num = 0
     for seg in tiled:
         length = round(float(seg["end_m"] - seg["start_m"]), 1)
@@ -563,16 +557,13 @@ def _tile_course_contiguously(features: list[dict[str, Any]], prof: dict[str, np
         elif sub == "sweeper":
             name = f"{d_title} Sweeper ({dpsi_abs}°)"
         elif sub == "offset":
-            corner_num += 1
             name = f"{d_title} Offset ({dpsi_abs}°)"
         else:
-            corner_num += 1
             name = f"{d_title} Corner ({dpsi_abs}°)"
 
         seg["name"] = name
         seg["braking_zone"] = None
         seg.pop("turn_count", None)
-        seg.pop("total_abs_heading_deg", None)
         final.append(seg)
 
     # Guarantee exact contiguous endpoints [0.0 .. total_len]
@@ -626,7 +617,7 @@ def detect_braking_zones(
         if peak_decel_g < 0.22 and float(np.max(brk[a : b + 1])) < 0.35:
             continue
 
-        # Link to target corner/feature: prefer non-straight segment containing end_m or starting within 25 m
+        # Link the zone to the corner that holds its end, or else to the next corner that starts within 28 m.
         end_m = float(s[b])
         start_m = float(s[a])
         linked_seg = None
@@ -683,11 +674,11 @@ def segment_course(
     course_ref: dict[str, Any],
     projected_runs: list[dict[str, Any]],
     eligible_indices: list[int] | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, np.ndarray]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Automatically segment any autocross course into contiguous racing features + braking zones."""
     prof = build_consensus_profile(course_ref, projected_runs, eligible_indices=eligible_indices)
     atoms = _detect_turn_atoms(prof)
     features = _group_features(atoms)
     segments = _tile_course_contiguously(features, prof)
     braking_zones = detect_braking_zones(prof, segments)
-    return segments, braking_zones, prof
+    return segments, braking_zones

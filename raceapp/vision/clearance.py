@@ -102,7 +102,6 @@ def compute_run_clearance(
     side_detections_for_run: dict[str, list[dict[str, Any]]] | None = None,
     covered_s_range: tuple[float, float] | None = None,
     precomputed_side_verified: list[dict[str, Any]] | None = None,
-    s_traj: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Compute continuous Model 3 world-frame clearance + GPS-free side-camera passage verifications."""
     ref_s = np.asarray(course_ref["s_m"], dtype=float)
@@ -130,8 +129,7 @@ def compute_run_clearance(
             "tightest_passes": [],
         }
 
-    if s_traj is None:
-        s_traj = _map_traj_to_station(traj, ref_s, ref_e, ref_n, ref_h)
+    s_traj = _map_traj_to_station(traj, ref_s, ref_e, ref_n, ref_h)
     e_traj = traj["east_m"].astype(float).copy()
     n_traj = traj["north_m"].astype(float).copy()
     h_traj = traj["heading_rad"].astype(float)

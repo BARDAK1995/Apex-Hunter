@@ -80,7 +80,7 @@ class FilmName(unittest.TestCase):
             with (mock.patch("apexhunter.video_export.datetime", mock.Mock(now=lambda: clock)),
                   mock.patch("apexhunter.video_export._encoder", side_effect=Encoding) as encoder,
                   self.assertRaises(Encoding)):
-                render_run_video(event, "run_11", compare_run_id="run_10", segment_id="seg_01", quality="720p", **options)
+                render_run_video(event, "run_11", compare_run_id="run_10", segment_id="seg_01", quality="fast_720p", **options)
             return encoder.call_args.args[0].name
 
         first, second = datetime(2026, 12, 22, 7, 3, 50), datetime(2026, 12, 22, 7, 3, 51)

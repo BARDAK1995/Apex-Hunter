@@ -53,8 +53,6 @@ IGNORED_DIRS = {
     "apexhunter",
     "docs",
     "tests",
-    "encripted",
-    "encrypted",
     "node_modules",
 }
 
@@ -74,11 +72,8 @@ CHUNK_SIZE = 256 * 1024  # 256 KB streaming chunks for smooth video scrubbing
 UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MB streaming upload chunks
 
 mimetypes.add_type("application/javascript", ".js")
-mimetypes.add_type("application/javascript", ".mjs")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("video/mp4", ".mp4")
-mimetypes.add_type("video/webm", ".webm")
-mimetypes.add_type("image/svg+xml", ".svg")
 
 
 def slugify(name: str) -> str:
@@ -760,9 +755,8 @@ class RaceAppRequestHandler(BaseHTTPRequestHandler):
                         "heading_rad": float(gate.get("heading_rad", 0.0)),
                         "source": str(gate.get("source", "manual")),
                     }
-                    for name, kind in (("s_m", float), ("clip_relpath", str), ("pts_s", float)):
-                        if gate.get(name) not in (None, ""):
-                            saved[name] = kind(gate[name])
+                    if gate.get("s_m") not in (None, ""):
+                        saved["s_m"] = float(gate["s_m"])
                     gates[key] = saved
                 gates["updated_at"] = datetime.now(timezone.utc).isoformat()
                 atomic_write_json(path, gates)
@@ -829,7 +823,7 @@ class RaceAppRequestHandler(BaseHTTPRequestHandler):
 
         run_id, other = (str(payload.get(key) or "") for key in ("run_id", "compare_run_id"))
         layout = choice("layout", "three_views", VALID_LAYOUTS)
-        if run_id in ("", "_optimal") or (layout == "compare_ab" and other in ("", "_optimal")):
+        if run_id in ("", "_optimal") or other == "_optimal" or (layout == "compare_ab" and not other):
             raise ValueError("Choose recorded runs. The theoretical lap has no film.")
         # Every layout shows the front camera.
         for run in read_analysis(event_dir)[0]["runs"]:

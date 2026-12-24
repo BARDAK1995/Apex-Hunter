@@ -368,7 +368,7 @@ def printed(path: Path, text: str) -> float:
     reader.release()
     scores = []
     for size in range(10, 31):
-        font = _FontBook().get(size, bold=True)
+        font = _FontBook().get(size)
         image = Image.new("L", (round(font.getlength(text)), size), 0)
         ImageDraw.Draw(image).text((0, size / 2), text, font=font, fill=255, anchor="lm")
         scores.append(cv2.matchTemplate(picture, np.asarray(image), cv2.TM_CCOEFF_NORMED).max())

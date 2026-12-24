@@ -8,7 +8,6 @@ association. It does not test the detector or provide surveyed coordinates.
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import math
 import time
@@ -45,21 +44,8 @@ N_BA_ITERS = 7
 
 
 def _emit(progress_cb: Optional[Callable[..., Any]], pct: float, message: str) -> None:
-    if progress_cb is None:
-        return
-    try:
-        params = list(inspect.signature(progress_cb).parameters.values())
-        pos = [p for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
-        has_var = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
-        if not has_var and len(pos) == 2:
-            progress_cb(float(pct), message)
-        else:
-            progress_cb("cone_slam", float(pct), message)
-    except Exception:
-        try:
-            progress_cb(float(pct), message)
-        except Exception:
-            pass
+    if progress_cb is not None:
+        progress_cb("cone_slam", float(pct), message)
 
 
 def _body_to_world_delta(heading_rad: np.ndarray, x_b: np.ndarray, y_b: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -291,10 +277,11 @@ def _eval_reprojection(
 def _eval_multi_run_cone_scatter(
     poses: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]],
     obs_by_run: Dict[str, Dict[str, np.ndarray]],
-    landmarks: np.ndarray,
-    n_cones: int,
 ) -> Tuple[float, float, int]:
-    """Compute per-(run, cone) track-centroid scatter around static cone landmarks (med, p90, n_cones)."""
+    """Measure how far the runs disagree about each cone that two or more runs saw.
+
+    The center is the median position over these runs. Return the median and the 90th
+    percentile over the cones, and the number of cones."""
     per_cone_dists: List[float] = []
     cone_run_pts: Dict[int, List[np.ndarray]] = defaultdict(list)
 
@@ -793,10 +780,10 @@ def run_cone_slam_stage(
     reproj_before = _eval_reprojection(gps_poses, obs_by_run, lm_gps_init, cone_mask=active_cone_mask)
     reproj_after = _eval_reprojection(poses_opt, obs_by_run, lm_opt, cone_mask=active_cone_mask)
     scatter_med_before, scatter_p90_before, n_multi_cones = _eval_multi_run_cone_scatter(
-        gps_poses, obs_by_run, lm_gps_init, n_cones
+        gps_poses, obs_by_run
     )
     scatter_med_after, scatter_p90_after, _ = _eval_multi_run_cone_scatter(
-        poses_opt, obs_by_run, lm_opt, n_cones
+        poses_opt, obs_by_run
     )
 
     # Compute per-run shift & kinematic step smoothness

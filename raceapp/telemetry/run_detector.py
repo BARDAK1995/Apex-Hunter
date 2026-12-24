@@ -51,7 +51,6 @@ class LaunchCandidate:
     ended_at_clip_end: bool
     length_m: float
     duration_s: float
-    peak_speed_mps: float
 
 
 def matches_course_span(duration_s, distance_m, course_m):
@@ -202,7 +201,6 @@ def _detect_standing_launches(fs: FusedStream, stream_idx: int) -> List[LaunchCa
                 ended_at_clip_end=ended_at_clip_end,
                 length_m=run_dist,
                 duration_s=run_dur,
-                peak_speed_mps=peak_v,
             )
         )
         last_launch_t = float(t[fin_idx])
@@ -372,7 +370,7 @@ def _extract_unclaimed_moving_intervals(
     if int(moving.sum()) < 60:
         return []
 
-    # Bridge brief slow corners (< 3.5 s) inside an active partial run
+    # Bridge slow corners of up to 4 s inside an active partial run
     idx_m = np.flatnonzero(moving)
     intervals: List[Tuple[int, int]] = []
     start = int(idx_m[0])
@@ -746,9 +744,8 @@ def detect_and_align_runs(
         if is_ref_cand:
             xy_al, h_al = win_xy.copy(), win_h.copy()
             se2 = {"dx": 0.0, "dy": 0.0, "dtheta_deg": 0.0}
-            ct_med, ct_p90 = 0.0, 0.0
         else:
-            xy_al, h_al, se2, ct_med, ct_p90 = align_trajectory_se2(win_xy, win_h, ref_center_xy, ref_center_h)
+            xy_al, h_al, se2, _, _ = align_trajectory_se2(win_xy, win_h, ref_center_xy, ref_center_h)
 
         # Verify course overlap on the aligned trajectory
         s_proj, valid_p, ct_arr = _project_onto_course(xy_al, h_al, course_ref, max_dist_m=12.0, min_cos=0.60)
@@ -796,7 +793,6 @@ def detect_and_align_runs(
                     "i_lo": i_lo,
                     "i_hi": i_hi,
                     "t_origin": ts_c,
-                    "t_finish": tf_c,
                     "elapsed_s": elapsed,
                     "nose_corrected_s": nose_elapsed,
                     "covered_s_range": (0.0, course_len),
@@ -922,7 +918,6 @@ def detect_and_align_runs(
                             rec["h_al"] = rec["h_al"][: li1_new + 1]
                             t_ns = nose_time_advance(fs_r.stream.t_s, fs_r.stream.speed_mps, rec["t_origin"], DEFAULT_VEHICLE_LENGTH_M / 2.0)
                             t_nf = nose_time_advance(fs_r.stream.t_s, fs_r.stream.speed_mps, tf_new, DEFAULT_VEHICLE_LENGTH_M / 2.0)
-                            rec["t_finish"] = tf_new
                             rec["elapsed_s"] = tf_new - rec["t_origin"]
                             rec["nose_corrected_s"] = t_nf - t_ns
                             rec["covered_s_range"] = (0.0, course_len)

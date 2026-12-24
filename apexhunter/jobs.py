@@ -8,16 +8,11 @@ import traceback
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Any
 
 HISTORY = 50
 SNAPSHOT = ("job_id", "event_id", "mode", "status", "stage", "progress", "message",
-            "created_at", "started_at", "finished_at", "result", "error")
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+            "result", "error")
 
 
 @dataclass
@@ -29,9 +24,6 @@ class Job:
     stage: str = "queued"
     progress: float = 0.0
     message: str = ""
-    created_at: str = field(default_factory=_now)
-    started_at: str | None = None
-    finished_at: str | None = None
     result: dict[str, Any] | None = None
     error: str | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
@@ -50,14 +42,11 @@ class Job:
         with self.changed:
             self.status, self.stage, self.message = status, stage, message
             self.progress = round(max(0.0, min(100.0, progress)), 1)
-            if status == "running" and self.started_at is None:
-                self.started_at = _now()
             if self.finished:
-                self.finished_at = _now()
                 self.result, self.error = extra.get("result"), extra.get("error")
             self.events.append({
                 "seq": len(self.events) + 1, "type": status if self.finished else "progress", "status": status,
-                "stage": stage, "progress": self.progress, "message": message, "ts": _now(), **extra,
+                "stage": stage, "progress": self.progress, "message": message, **extra,
             })
             self.changed.notify_all()
 

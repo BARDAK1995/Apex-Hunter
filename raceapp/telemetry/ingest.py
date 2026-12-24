@@ -88,7 +88,6 @@ class StreamPiece:
 
 @dataclass
 class ChainedStream:
-    stream_id: int
     pieces: List[StreamPiece]
     origin_lat: float
     origin_lon: float
@@ -98,8 +97,6 @@ class ChainedStream:
     clip_pts_s: np.ndarray
     raw_east_m: np.ndarray
     raw_north_m: np.ndarray
-    lat: np.ndarray
-    lon: np.ndarray
     heading_deg: np.ndarray
     speed_mps: np.ndarray
     pedal_pct: np.ndarray
@@ -859,7 +856,7 @@ def build_streams(
             chains[-1][1].append({"stream_t": prev_end_t + 0.5 * gap_s, "gap_s": round(gap_s, 6), "seq_delta": int(seq_delta)})
 
     streams: List[ChainedStream] = []
-    for sid, (chain, jgaps) in enumerate(chains):
+    for chain, jgaps in chains:
         t_s = np.concatenate([p.time_offset_s + p.data["t_s"] for p in chain])
         seq = np.concatenate([p.data["seq"] for p in chain]).astype(np.int64)
         clip_idx = np.repeat(np.arange(len(chain), dtype=np.int32), [len(p.data["t_s"]) for p in chain])
@@ -888,7 +885,6 @@ def build_streams(
 
         streams.append(
             ChainedStream(
-                stream_id=sid,
                 pieces=chain,
                 origin_lat=origin_lat,
                 origin_lon=origin_lon,
@@ -898,8 +894,6 @@ def build_streams(
                 clip_pts_s=clip_pts_s,
                 raw_east_m=raw_east,
                 raw_north_m=raw_north,
-                lat=lat,
-                lon=lon,
                 heading_deg=heading_deg,
                 speed_mps=speed_mps,
                 pedal_pct=pedal_pct,
@@ -1040,12 +1034,9 @@ def ingest_event(
                     break
 
         # Pass 2: extract non-primary cameras ONLY on active/fallback timestamps; skip parked non-primary cleanly.
-        # Full active-clip counters are also consumed by optical flow and
-        # the renderer. A truncated sync pass gave different offsets when
-        # an older full cache was present, and forced a second SEI scan.
+        # Optical flow and the renderer also use the counters of these clips, so each clip is read completely.
         pass2_tasks = []
         for st in stamps_sorted:
-            pass1_by_stamp[st]
             is_active = (st in active_stamps) or (st in fallback_stamps)
             for it in pass2_candidates_by_stamp[st]:
                 p, rel, stamp_str, epoch, cam, size, mtime_ns, is_ttv = it

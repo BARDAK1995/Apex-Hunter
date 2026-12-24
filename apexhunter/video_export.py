@@ -45,16 +45,6 @@ VALID_UNITS = ("imperial", "metric")
 VALID_COMPARE_SYNCS = ("ghost", "distance")
 VALID_QUALITIES = ("fast_720p", "high_1080p", "master")
 
-_QUALITY_ALIASES: dict[str, str] = {
-    "master": "master",
-    "2.9k": "master",
-    "native": "master",
-    "high_1080p": "high_1080p",
-    "1080p": "high_1080p",
-    "fast_720p": "fast_720p",
-    "720p": "fast_720p",
-}
-
 _QUALITY_SPECS: dict[str, dict[str, Any]] = {
     "master": {
         "default_fps": 36,
@@ -121,19 +111,8 @@ _BOLD_FONT_CANDIDATES = (
     "DejaVuSans.ttf",
     "arial.ttf",
 )
-_REG_FONT_CANDIDATES = (
-    "DejaVuSans.ttf",
-    "arial.ttf",
-    "Arial.ttf",
-    "/System/Library/Fonts/Supplemental/Arial.ttf",
-    "/Library/Fonts/Arial.ttf",
-    "/System/Library/Fonts/Helvetica.ttc",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "segoeui.ttf",
-)
 
-# Color palette (motorsport broadcast aesthetic matching the dashboard + approved 3-view look)
+# The colours of the overlay.
 COL_CYAN = (98, 227, 237)
 COL_CYAN_BRIGHT = (56, 189, 248)
 COL_AMBER = (245, 158, 11)
@@ -154,8 +133,8 @@ COL_WHITE = (255, 255, 255)
 
 def normalize_quality(quality: str) -> str:
     key = str(quality or "master").strip().lower()
-    if key in _QUALITY_ALIASES:
-        return _QUALITY_ALIASES[key]
+    if key in VALID_QUALITIES:
+        return key
     raise ValueError(f"Unsupported quality {quality!r}; expected one of {VALID_QUALITIES}")
 
 
@@ -168,8 +147,7 @@ class _FontBook:
 
     def __init__(self) -> None:
         self._bold_path = self._find_font(_BOLD_FONT_CANDIDATES)
-        self._reg_path = self._find_font(_REG_FONT_CANDIDATES) or self._bold_path
-        self._cache: dict[tuple[str, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
+        self._cache: dict[int, ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
 
     @staticmethod
     def _find_font(candidates: tuple[str, ...]) -> str | None:
@@ -181,18 +159,17 @@ class _FontBook:
                 continue
         return None
 
-    def get(self, size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    def get(self, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
         sz = max(8, int(round(size)))
-        key = ("b" if bold else "r", sz)
-        cached = self._cache.get(key)
+        cached = self._cache.get(sz)
         if cached is not None:
             return cached
-        path = self._bold_path if bold else self._reg_path
+        path = self._bold_path
         font: ImageFont.FreeTypeFont | ImageFont.ImageFont
         if path is not None:
             try:
                 font = ImageFont.truetype(path, sz)
-                self._cache[key] = font
+                self._cache[sz] = font
                 return font
             except Exception:
                 pass
@@ -200,7 +177,7 @@ class _FontBook:
             font = ImageFont.load_default(size=sz)
         except TypeError:
             font = ImageFont.load_default()
-        self._cache[key] = font
+        self._cache[sz] = font
         return font
 
 
@@ -278,7 +255,7 @@ def _mark_frame_holds(canvas, panels, fonts, scale):
         draw.rounded_rectangle((0, 0, width-1, height-1), radius=_sc(6, scale),
                                fill=(14, 19, 25, 232), outline=COL_AMBER)
         _draw_text(draw, (width/2, height/2), "FRAME HOLD",
-                   fonts.get(_sc(16, scale), bold=True), fill=COL_AMBER, stroke_width=0)
+                   fonts.get(_sc(16, scale)), fill=COL_AMBER, stroke_width=0)
         _alpha_blit(canvas, badge, x + (w-width)//2, y + min(h-height, _sc(14, scale)))
 
 
@@ -310,7 +287,7 @@ def _make_placeholder_frame(w: int, h: int, label: str, fonts: _FontBook, ui_sca
     d = ImageDraw.Draw(img)
     bw = _sc(2, ui_scale)
     d.rectangle((bw, bw, w - bw - 1, h - bw - 1), outline=(45, 62, 82), width=bw)
-    _draw_text(d, (w / 2, h / 2), label, fonts.get(_sc(18, ui_scale), bold=True), fill=(130, 152, 174), stroke_width=0)
+    _draw_text(d, (w / 2, h / 2), label, fonts.get(_sc(18, ui_scale)), fill=(130, 152, 174), stroke_width=0)
     return np.asarray(img, dtype=np.uint8).copy()
 
 
@@ -321,7 +298,7 @@ def _make_placeholder_frame(w: int, h: int, label: str, fonts: _FontBook, ui_sca
 def _gaussian_time_kernel_avg(
     t_s: np.ndarray,
     values: np.ndarray,
-    sigma_s: float = 0.085,
+    sigma_s: float,
     half_width_s: float = 0.25,
     max_gap_s: float = 0.15,
 ) -> np.ndarray:
@@ -371,8 +348,7 @@ def _gaussian_time_kernel_avg(
 class _RunTrack:
     """Fast interpolated telemetry and distance lookup for one processed run."""
 
-    def __init__(self, doc: dict[str, Any], *, prefiltered_g_window_s: float = 0.0) -> None:
-        self.doc = doc
+    def __init__(self, doc: dict[str, Any]) -> None:
         self.run_id = str(doc.get("id") or doc.get("run_id") or "")
         self.label = str(doc.get("label") or self.run_id)
         self.summary = doc.get("summary") or {}
@@ -386,16 +362,7 @@ class _RunTrack:
         n_d = len(self.grid_m)
         ds = doc.get("dist_series") or {}
         self.ds_t = _to_float_array(ds.get("t"), n_d)
-        self.ds_x = _to_float_array(ds.get("x"), n_d)
-        self.ds_y = _to_float_array(ds.get("y"), n_d)
-        self.ds_heading = _to_float_array(ds.get("heading_deg"), n_d)
-        self.ds_speed_mps = _to_float_array(ds.get("speed_mps"), n_d)
-        self.ds_lat_g = _to_float_array(ds.get("lat_g"), n_d)
-        self.ds_lon_g = _to_float_array(ds.get("lon_g"), n_d)
-        self.ds_throttle = _to_float_array(ds.get("throttle_pct"), n_d)
-        self.ds_brake = _to_float_array(ds.get("brake"), n_d)
         self.ds_brake_state = list(ds.get("brake_state") or [])
-        self.ds_steer = _to_float_array(ds.get("steer_deg"), n_d)
         self.ds_cum_delta_best = _to_float_array(ds.get("cum_delta_best_s"), n_d)
         self.ds_clr_left = _to_float_array(ds.get("clearance_left_m"), n_d)
         self.ds_clr_right = _to_float_array(ds.get("clearance_right_m"), n_d)
@@ -413,51 +380,27 @@ class _RunTrack:
         ts = doc.get("time_series") or {}
         self.ts_t = _to_float_array(ts.get("t"))
         n_t = len(self.ts_t)
-        self.ts_roll = _to_float_array(ts.get("roll_deg"), n_t)
-        self.ts_pitch = _to_float_array(ts.get("pitch_deg"), n_t)
-        self.ts_gap = _to_float_array(ts.get("is_gap"), n_t)
-        self.ts_sideslip = _to_float_array(ts.get("sideslip_deg"),n_t)
-        self.ts_motion_support = _to_float_array(ts.get("motion_support"),n_t)
-        if n_t > 0:
-            self.ts_s = _to_float_array(ts.get("s_m"), n_t)
-            self.ts_x = _to_float_array(ts.get("x"), n_t)
-            self.ts_y = _to_float_array(ts.get("y"), n_t)
-            self.ts_heading = _to_float_array(ts.get("heading_deg"), n_t)
-            self.ts_speed_mps = _to_float_array(ts.get("speed_mps"), n_t)
-            self.ts_lat_g = _to_float_array(ts.get("lat_g"), n_t)
-            self.ts_lon_g = _to_float_array(ts.get("lon_g"), n_t)
-            self.ts_throttle = _to_float_array(ts.get("throttle_pct"), n_t)
-            self.ts_brake = _to_float_array(ts.get("brake"), n_t)
-            self.ts_steer = _to_float_array(ts.get("steer_deg"), n_t)
-            if not len(self.valid_d_t):
-                self.t_lap_start = float(self.ts_t[0])
-                self.t_lap_end = float(self.ts_t[-1])
-        else:
-            self.ts_t = self.valid_d_t.copy()
-            self.ts_s = self.valid_d_s.copy()
-            self.ts_x = self.ds_x[valid_d] if len(valid_d) else np.empty(0)
-            self.ts_y = self.ds_y[valid_d] if len(valid_d) else np.empty(0)
-            self.ts_heading = self.ds_heading[valid_d] if len(valid_d) else np.empty(0)
-            self.ts_speed_mps = self.ds_speed_mps[valid_d] if len(valid_d) else np.empty(0)
-            self.ts_lat_g = self.ds_lat_g[valid_d] if len(valid_d) else np.empty(0)
-            self.ts_lon_g = self.ds_lon_g[valid_d] if len(valid_d) else np.empty(0)
-            self.ts_throttle = self.ds_throttle[valid_d] if len(valid_d) else np.empty(0)
-            self.ts_brake = self.ds_brake[valid_d] if len(valid_d) else np.empty(0)
-            self.ts_steer = self.ds_steer[valid_d] if len(valid_d) else np.empty(0)
-            self.ts_roll = self.ts_pitch = self.ts_gap = np.zeros_like(self.ts_t)
-            self.ts_sideslip = self.ts_motion_support = np.zeros_like(self.ts_t)
+        self.ts_s = _to_float_array(ts.get("s_m"), n_t)
+        self.ts_x = _to_float_array(ts.get("x"), n_t)
+        self.ts_y = _to_float_array(ts.get("y"), n_t)
+        self.ts_heading = _to_float_array(ts.get("heading_deg"), n_t)
+        self.ts_speed_mps = _to_float_array(ts.get("speed_mps"), n_t)
+        self.ts_lat_g = _to_float_array(ts.get("lat_g"), n_t)
+        self.ts_lon_g = _to_float_array(ts.get("lon_g"), n_t)
+        self.ts_throttle = _to_float_array(ts.get("throttle_pct"), n_t)
+        self.ts_brake = _to_float_array(ts.get("brake"), n_t)
+        self.ts_steer = _to_float_array(ts.get("steer_deg"), n_t)
+        if not len(self.valid_d_t):
+            self.t_lap_start = float(self.ts_t[0])
+            self.t_lap_end = float(self.ts_t[-1])
 
         self.telemetry_time_s = float(
             self.summary.get("telemetry_time_s") or max(0.0, self.t_lap_end - self.t_lap_start)
         )
 
-        # Broadcast G-meter Gaussian kernel smoothing (gap-aware, zero phase lag, full framerate):
-        # - Raw/unfiltered bundle: Gaussian sigma = 0.085 s over +/-0.25 s window
-        # - Pre-filtered bundle (g_filter_window_s >= 0.20 s): gentle polishing Gaussian sigma = 0.055 s
-        pf_w = max(0.0, float(prefiltered_g_window_s))
-        g_sigma = 0.055 if pf_w >= 0.20 else 0.085
-        self.ts_lat_g_smooth = _gaussian_time_kernel_avg(self.ts_t, self.ts_lat_g, sigma_s=g_sigma, half_width_s=0.25)
-        self.ts_lon_g_smooth = _gaussian_time_kernel_avg(self.ts_t, self.ts_lon_g, sigma_s=g_sigma, half_width_s=0.25)
+        # A light smoothing for the G meter. It does not cross a gap in the recording and adds no delay.
+        self.ts_lat_g_smooth = _gaussian_time_kernel_avg(self.ts_t, self.ts_lat_g, sigma_s=0.055, half_width_s=0.25)
+        self.ts_lon_g_smooth = _gaussian_time_kernel_avg(self.ts_t, self.ts_lon_g, sigma_s=0.055, half_width_s=0.25)
 
     def time_at_dist(self, s_m: float) -> float | None:
         if len(self.valid_d_s) == 0:
@@ -533,31 +476,6 @@ class _RunTrack:
         Uses Gaussian kernel-smoothed G (zero phase lag, full video frame rate) for both
         the G-circle dot and responsive per-frame numeric X.XX G / LAT / LON readouts.
         """
-        n = len(self.ts_t)
-        if n == 0:
-            return {
-                "t": t_s,
-                "s_m": 0.0,
-                "x": 0.0,
-                "y": 0.0,
-                "heading_deg": 0.0,
-                "speed_mps": 0.0,
-                "lat_g": 0.0,
-                "lon_g": 0.0,
-                "total_g": 0.0,
-                "disp_lat_g": 0.0,
-                "disp_lon_g": 0.0,
-                "disp_total_g": 0.0,
-                "throttle_pct": 0.0,
-                "brake": 0,
-                "brake_state": None,
-                "steer_deg": 0.0,
-                "clearance_left_m": None,
-                "clearance_right_m": None,
-                "clearance_min_m": None,
-                "cum_delta_best_s": None,
-            }
-
         i0, i1, f = self._interp_at(t_s)
         s_m = self._lerp_pair(self.ts_s, i0, i1, f, self.dist_at_time(t_s))
         x = self._lerp_pair(self.ts_x, i0, i1, f, 0.0)
@@ -580,20 +498,14 @@ class _RunTrack:
             dl["brake_state"] = None
 
         return {
-            "t": t_s,
             "s_m": s_m,
             "x": x,
             "y": y,
             "heading_deg": heading,
-            "roll_deg": self._lerp_pair(self.ts_roll, i0, i1, f, 0.0),
-            "pitch_deg": self._lerp_pair(self.ts_pitch, i0, i1, f, 0.0),
             "speed_mps": speed_mps,
             "lat_g": lat_g,
             "lon_g": lon_g,
             "total_g": total_g,
-            "disp_lat_g": lat_g,
-            "disp_lon_g": lon_g,
-            "disp_total_g": total_g,
             "throttle_pct": throttle,
             "brake": brake,
             "brake_state": dl["brake_state"],
@@ -606,8 +518,6 @@ class _RunTrack:
 
     def g_trail_at_time(self, t_s: float, window_s: float = 0.8) -> list[tuple[float, float, float]]:
         """Return [(lat_g, lon_g, age_frac_0_to_1), ...] over trailing window_s from 0.25 s smoothed G."""
-        if len(self.ts_t) == 0:
-            return []
         lo = int(np.searchsorted(self.ts_t, t_s - window_s, side="left"))
         hi = int(np.searchsorted(self.ts_t, t_s, side="right"))
         if hi <= lo:
@@ -701,8 +611,7 @@ def _camera_filter(
     zero horizontal or vertical resampling; otherwise uses crisp `sws_flags` (lanczos / fast_bilinear).
     """
     if camera == "back" and rear_lens is not None:
-        vf = _rear_rectify_filter(rear_lens, out_w, out_h, interp=v360_interp)
-        return vf + (",hflip" if mirror else "")
+        return _rear_rectify_filter(rear_lens, out_w, out_h, interp=v360_interp)
 
     keep_frac = max(0.20, 1.0 - top_crop - bottom_crop)
     ar_base = (float(out_w) / float(out_h)) * keep_frac
@@ -756,14 +665,9 @@ def _three_view_readers(event_dir, clips, side_cameras, width, main_h, side_h,
     readers = []
     for camera in ("front", left, right):
         w, h = (width, main_h) if camera == "front" else (width // 2, side_h)
-        if camera == "back":
-            # The raw rear sensor sees vehicle-right on image-left. The driver
-            # should see a passed cone on the same side in all three views.
-            vf = _camera_filter(camera, w, h, rear_lens=_load_rear_lens(event_dir), mirror=True)
-        else:
-            front = camera == "front"
-            vf = _camera_filter(camera, w, h, top_crop=.33, bottom_crop=.14 if front else 0.,
-                                mirror=mirror and not front, sws_flags=sws_flags)
+        front = camera == "front"
+        vf = _camera_filter(camera, w, h, top_crop=.33, bottom_crop=.14 if front else 0.,
+                            mirror=mirror and not front, sws_flags=sws_flags)
         readers.append(_CameraClipReader(event_dir, clips, camera, (w,h), vf,
                          run_times, clip_durations, fonts, width/1280, sws_flags=sws_flags))
     return readers
@@ -796,8 +700,6 @@ class _CameraClipReader:
         sws_flags: str = "lanczos",
         label_if_missing: str | None = None,
     ) -> None:
-        self.event_dir = event_dir
-        self.camera = camera
         self.w, self.h = panel_size
         self.vf_geom = vf_geom
         self.sws_flags = sws_flags
@@ -1120,12 +1022,12 @@ class _FullCourseMapRenderer:
             d.line((4.0 * self.s, fy, 4.0 * self.s + bar_px, fy), fill=COL_WHITE, width=_sc(2.0, self.s))
             _draw_text(
                 d, (4.0 * self.s, fy + 13.0 * self.s), scale_lbl,
-                fonts.get(_sc(14, self.s), bold=True), fill=(214, 234, 244), anchor="lm", stroke_width=_sc(1.2, self.s),
+                fonts.get(_sc(14, self.s)), fill=(214, 234, 244), anchor="lm", stroke_width=_sc(1.2, self.s),
             )
             nx = max(72.0 * self.s, bar_px + 28.0 * self.s)
             _draw_text(
                 d, (nx, fy + 13.0 * self.s), "N",
-                fonts.get(_sc(15, self.s), bold=True), fill=(214, 234, 244), anchor="lm", stroke_width=_sc(1.2, self.s),
+                fonts.get(_sc(15, self.s)), fill=(214, 234, 244), anchor="lm", stroke_width=_sc(1.2, self.s),
             )
             ax = nx + 24.0 * self.s
             d.line((ax, fy + 23.0 * self.s, ax, fy + 4.0 * self.s), fill=(214, 234, 244), width=_sc(2.0, self.s))
@@ -1154,7 +1056,6 @@ class _FullCourseMapRenderer:
         *,
         snap_b: dict[str, Any] | None = None,
         sync_gate_m: float | None = None,
-        trail_xy: list[tuple[float, float]] | None = None,
     ) -> Image.Image:
         layer = self.base.copy()
         if not self.valid:
@@ -1163,9 +1064,7 @@ class _FullCourseMapRenderer:
         line_w = _sc(3.0, self.s)
         out_w = _sc(2.0, self.s)
 
-        if trail_xy is not None and len(trail_xy) >= 2:
-            d.line(trail_xy, fill=COL_CYAN, width=line_w)
-        elif len(self.cl_screen) >= 2 and len(self.cl_s) == len(self.cl_screen):
+        if len(self.cl_screen) >= 2 and len(self.cl_s) == len(self.cl_screen):
             end_i = int(np.searchsorted(self.cl_s, snap_a["s_m"], side="right"))
             if end_i >= 2:
                 d.line(self.cl_screen[:end_i], fill=COL_CYAN, width=line_w)
@@ -1207,7 +1106,7 @@ class _FullCourseMapRenderer:
                 if len(seg_name) > 28:
                     seg_name = seg_name[:27] + "…"
                 pill_txt = f"S{idx} · {seg_name}"
-                fnt = self.fonts.get(_sc(12, self.s), bold=True)
+                fnt = self.fonts.get(_sc(12, self.s))
                 tw = d.textlength(pill_txt, font=fnt)
                 px0 = _sc(116, self.s)
                 py0 = self.map_h + _sc(11, self.s)
@@ -1272,7 +1171,7 @@ class _TrackingZoomMapRenderer:
         fd.line((self.box_px - pad_r - bar_px, fy, self.box_px - pad_r, fy), fill=COL_WHITE, width=_sc(2.0, self.s))
         _draw_text(
             fd, (self.box_px - pad_r, fy + 12.0 * self.s), scale_lbl,
-            fonts.get(_sc(13, self.s), bold=True), fill=(214, 234, 244), anchor="rm", stroke_width=_sc(1.2, self.s),
+            fonts.get(_sc(13, self.s)), fill=(214, 234, 244), anchor="rm", stroke_width=_sc(1.2, self.s),
         )
 
     def render_frame(self, snap: dict[str, Any], ghost_snap: dict[str, Any] | None = None) -> Image.Image:
@@ -1362,7 +1261,7 @@ class _TrackingZoomMapRenderer:
         if cl is not None or cr is not None:
             ld = ImageDraw.Draw(layer)
             room_txt = f"L {_fmt_room(cl, self.units)} | R {_fmt_room(cr, self.units)}"
-            fnt = self.fonts.get(_sc(11, self.s), bold=True)
+            fnt = self.fonts.get(_sc(11, self.s))
             col = COL_RED if (cmin is not None and cmin < 0.30) else (COL_YELLOW if (cmin is not None and cmin < 0.65) else (225, 242, 250))
             ry0 = self.box_px + _sc(26, self.s)
             ry1 = self.box_px + _sc(46, self.s)
@@ -1460,7 +1359,7 @@ def _draw_pedals_block(
         draw,
         (x + bw * 0.5, y + bh * 0.5),
         badge_txt,
-        fonts.get(_sc(13 if compact else 15, s), bold=True),
+        fonts.get(_sc(13 if compact else 15, s)),
         fill=badge_fg,
         stroke_width=0 if badge_txt == "EV REGEN" else _sc(1.1, s),
     )
@@ -1471,7 +1370,7 @@ def _draw_pedals_block(
         draw,
         (x, lbl_y),
         f"THR {thr:.0f}%",
-        fonts.get(_sc(13 if compact else 15, s), bold=True),
+        fonts.get(_sc(13 if compact else 15, s)),
         fill=COL_WHITE,
         anchor="lm",
         stroke_width=_sc(1.2, s),
@@ -1573,8 +1472,8 @@ def _draw_clock_delta_pill(
         delta_str = "BEST RUN"
         delta_col = COL_YELLOW
 
-    f_main = fonts.get(_sc(15, s), bold=True)
-    f_delta = fonts.get(_sc(14, s), bold=True)
+    f_main = fonts.get(_sc(15, s))
+    f_delta = fonts.get(_sc(14, s))
     main_txt = f"{run_label}   {clock_str}"
 
     probe = Image.new("RGBA", (1, 1))
@@ -1640,11 +1539,11 @@ def _draw_multiview_center_hud(
     spd_y = (wheel_cy - y_top) - 8.0 * s
     _draw_text(
         d, (spd_x, spd_y), spd_num,
-        fonts.get(_sc(50 if compact else 58, s), bold=True), fill=COL_WHITE, stroke_width=_sc(2.2, s),
+        fonts.get(_sc(50 if compact else 58, s)), fill=COL_WHITE, stroke_width=_sc(2.2, s),
     )
     _draw_text(
         d, (spd_x, spd_y + (36.0 if compact else 42.0) * s), spd_unit,
-        fonts.get(_sc(18, s), bold=True), fill=COL_CYAN, stroke_width=_sc(1.2, s),
+        fonts.get(_sc(18, s)), fill=COL_CYAN, stroke_width=_sc(1.2, s),
     )
 
     # 2. Rotating Steering Wheel
@@ -1659,12 +1558,12 @@ def _draw_multiview_center_hud(
     _draw_pedals_block(d, ped_x, ped_y, 178.0 * s, snap, fonts, ui_scale=s, compact=compact)
 
     # 4. G-Circle centered on the left/right side-camera seam (over car flanks!)
-    d_tot = snap.get("disp_total_g", snap["total_g"])
-    d_lat = snap.get("disp_lat_g", snap["lat_g"])
-    d_lon = snap.get("disp_lon_g", snap["lon_g"])
+    d_tot = snap["total_g"]
+    d_lat = snap["lat_g"]
+    d_lon = snap["lon_g"]
     _draw_text(
         d, (cx, g_val_y - y_top), f"{d_tot:.2f} G",
-        fonts.get(_sc(26 if g_r_720 < 70 else 30, s), bold=True), fill=COL_RED, stroke_width=_sc(2.2, s),
+        fonts.get(_sc(26 if g_r_720 < 70 else 30, s)), fill=COL_RED, stroke_width=_sc(2.2, s),
     )
     _draw_g_circle(d, cx, g_cy - y_top, g_r, snap, g_trail, ui_scale=s)
     lat_str = f"LAT {d_lat:+.2f}   LON {d_lon:+.2f}"
@@ -1675,7 +1574,7 @@ def _draw_multiview_center_hud(
         radius=_sc(5, s),
         fill=(8, 15, 24, 178),
     )
-    _draw_text(d, (cx, latlon_y - y_top), lat_str, fonts.get(_sc(12, s), bold=True), fill=(224, 238, 246), stroke_width=0)
+    _draw_text(d, (cx, latlon_y - y_top), lat_str, fonts.get(_sc(12, s)), fill=(224, 238, 246), stroke_width=0)
 
     _alpha_blit(canvas, patch, x_left, y_top)
 
@@ -1713,19 +1612,19 @@ def _draw_front_hud_bar(
     )
 
     spd_num, spd_unit = _fmt_speed(snap["speed_mps"], units)
-    _draw_text(d, (72.0 * s, 46.0 * s), spd_num, fonts.get(_sc(52, s), bold=True), fill=COL_WHITE, stroke_width=_sc(1.2, s))
-    _draw_text(d, (72.0 * s, 86.0 * s), spd_unit, fonts.get(_sc(16, s), bold=True), fill=COL_CYAN, stroke_width=0)
+    _draw_text(d, (72.0 * s, 46.0 * s), spd_num, fonts.get(_sc(52, s)), fill=COL_WHITE, stroke_width=_sc(1.2, s))
+    _draw_text(d, (72.0 * s, 86.0 * s), spd_unit, fonts.get(_sc(16, s)), fill=COL_CYAN, stroke_width=0)
 
     _draw_steering_wheel(d, 180.0 * s, bar_h * 0.5, 36.0 * s, snap["steer_deg"], ui_scale=s, rim_width_720=6.0)
     _draw_pedals_block(d, 236.0 * s, 22.0 * s, 166.0 * s, snap, fonts, ui_scale=s, compact=True)
     _draw_g_circle(d, 464.0 * s, bar_h * 0.5, 42.0 * s, snap, g_trail, ui_scale=s)
 
-    d_tot = snap.get("disp_total_g", snap["total_g"])
-    d_lat = snap.get("disp_lat_g", snap["lat_g"])
-    d_lon = snap.get("disp_lon_g", snap["lon_g"])
-    _draw_text(d, (520.0 * s, 32.0 * s), f"{d_tot:.2f} G", fonts.get(_sc(22, s), bold=True), fill=COL_RED, anchor="lm", stroke_width=0)
-    _draw_text(d, (520.0 * s, 58.0 * s), f"LAT {d_lat:+.2f} G", fonts.get(_sc(13, s), bold=True), fill=(210, 228, 240), anchor="lm", stroke_width=0)
-    _draw_text(d, (520.0 * s, 78.0 * s), f"LON {d_lon:+.2f} G", fonts.get(_sc(13, s), bold=True), fill=(210, 228, 240), anchor="lm", stroke_width=0)
+    d_tot = snap["total_g"]
+    d_lat = snap["lat_g"]
+    d_lon = snap["lon_g"]
+    _draw_text(d, (520.0 * s, 32.0 * s), f"{d_tot:.2f} G", fonts.get(_sc(22, s)), fill=COL_RED, anchor="lm", stroke_width=0)
+    _draw_text(d, (520.0 * s, 58.0 * s), f"LAT {d_lat:+.2f} G", fonts.get(_sc(13, s)), fill=(210, 228, 240), anchor="lm", stroke_width=0)
+    _draw_text(d, (520.0 * s, 78.0 * s), f"LON {d_lon:+.2f} G", fonts.get(_sc(13, s)), fill=(210, 228, 240), anchor="lm", stroke_width=0)
 
     d.line((628.0 * s, 18.0 * s, 628.0 * s, bar_h - 18.0 * s), fill=(110, 140, 168, 110), width=max(1, int(round(s * 0.8))))
 
@@ -1737,14 +1636,14 @@ def _draw_front_hud_bar(
     else:
         clock_str = f"{max(0.0, t_run - lap_start):05.2f}s"
 
-    _draw_text(d, (644.0 * s, 24.0 * s), run_label[:16], fonts.get(_sc(13, s), bold=True), fill=COL_CYAN, anchor="lm", stroke_width=0)
-    _draw_text(d, (644.0 * s, 54.0 * s), clock_str, fonts.get(_sc(26, s), bold=True), fill=COL_WHITE, anchor="lm", stroke_width=0)
+    _draw_text(d, (644.0 * s, 24.0 * s), run_label[:16], fonts.get(_sc(13, s)), fill=COL_CYAN, anchor="lm", stroke_width=0)
+    _draw_text(d, (644.0 * s, 54.0 * s), clock_str, fonts.get(_sc(26, s)), fill=COL_WHITE, anchor="lm", stroke_width=0)
     if dt_vs_ref is not None and math.isfinite(dt_vs_ref):
         sign = "+" if dt_vs_ref > 0 else ""
         col = COL_GREEN if dt_vs_ref <= 0.0 else COL_RED
-        _draw_text(d, (644.0 * s, 86.0 * s), f"{ref_tag} {sign}{dt_vs_ref:.2f}s", fonts.get(_sc(15, s), bold=True), fill=col, anchor="lm", stroke_width=0)
+        _draw_text(d, (644.0 * s, 86.0 * s), f"{ref_tag} {sign}{dt_vs_ref:.2f}s", fonts.get(_sc(15, s)), fill=col, anchor="lm", stroke_width=0)
     elif is_best:
-        _draw_text(d, (644.0 * s, 86.0 * s), "BEST RUN", fonts.get(_sc(14, s), bold=True), fill=COL_YELLOW, anchor="lm", stroke_width=0)
+        _draw_text(d, (644.0 * s, 86.0 * s), "BEST RUN", fonts.get(_sc(14, s)), fill=COL_YELLOW, anchor="lm", stroke_width=0)
 
     _alpha_blit(canvas, patch, bx, by)
 
@@ -1767,14 +1666,14 @@ def _draw_compare_header_static(
     bar_w = _sc(6, s)
     d.rectangle((0, 0, bar_w, h), fill=COL_CYAN_BRIGHT)
     t_a = run_a.summary.get("official_time_s") or run_a.telemetry_time_s
-    _draw_text(d, (16.0 * s, h * 0.5), f"A · {run_a.label} ({t_a:.2f}s)", fonts.get(_sc(15, s), bold=True), fill=COL_CYAN_BRIGHT, anchor="lm", stroke_width=0)
+    _draw_text(d, (16.0 * s, h * 0.5), f"A · {run_a.label} ({t_a:.2f}s)", fonts.get(_sc(15, s)), fill=COL_CYAN_BRIGHT, anchor="lm", stroke_width=0)
     d.rectangle((w - bar_w, 0, w, h), fill=COL_AMBER)
     t_b = run_b.summary.get("official_time_s") or run_b.telemetry_time_s
-    _draw_text(d, (w - 16.0 * s, h * 0.5), f"B · {run_b.label} ({t_b:.2f}s)", fonts.get(_sc(15, s), bold=True), fill=COL_AMBER, anchor="rm", stroke_width=0)
+    _draw_text(d, (w - 16.0 * s, h * 0.5), f"B · {run_b.label} ({t_b:.2f}s)", fonts.get(_sc(15, s)), fill=COL_AMBER, anchor="rm", stroke_width=0)
     mode_txt = f"GHOST RACE · Synced {sync_label}" if compare_sync == "ghost" else "SAME-METER COMPARE"
     if seg_label:
         mode_txt = f"{mode_txt} · {seg_label}"
-    _draw_text(d, (w * 0.5, h * 0.5), mode_txt, fonts.get(_sc(14, s), bold=True), fill=(224, 236, 246), anchor="mm", stroke_width=0)
+    _draw_text(d, (w * 0.5, h * 0.5), mode_txt, fonts.get(_sc(14, s)), fill=(224, 236, 246), anchor="mm", stroke_width=0)
     return np.asarray(img, dtype=np.uint8)
 
 
@@ -1807,16 +1706,16 @@ def _draw_compare_bottom_deck(
 
     def _draw_side_cluster(x0: float, snap: dict[str, Any], trail: list[tuple[float, float, float]], accent: tuple[int, int, int], tag: str) -> None:
         spd_num, spd_unit = _fmt_speed(snap["speed_mps"], units)
-        _draw_text(d, (x0 + 10.0 * s, 18.0 * s), f"RUN {tag}", fonts.get(_sc(12, s), bold=True), fill=accent, anchor="lm", stroke_width=0)
-        _draw_text(d, (x0 + 54.0 * s, 72.0 * s), spd_num, fonts.get(_sc(46, s), bold=True), fill=COL_WHITE, stroke_width=0)
-        _draw_text(d, (x0 + 54.0 * s, 108.0 * s), spd_unit, fonts.get(_sc(14, s), bold=True), fill=accent, stroke_width=0)
-        d_tot = snap.get("disp_total_g", snap["total_g"])
-        d_lat = snap.get("disp_lat_g", snap["lat_g"])
-        _draw_text(d, (x0 + 54.0 * s, 152.0 * s), f"{d_tot:.2f} G", fonts.get(_sc(18, s), bold=True), fill=COL_RED, stroke_width=0)
-        _draw_text(d, (x0 + 54.0 * s, 174.0 * s), f"L {d_lat:+.2f}", fonts.get(_sc(12, s), bold=True), fill=COL_MUTED, stroke_width=0)
+        _draw_text(d, (x0 + 10.0 * s, 18.0 * s), f"RUN {tag}", fonts.get(_sc(12, s)), fill=accent, anchor="lm", stroke_width=0)
+        _draw_text(d, (x0 + 54.0 * s, 72.0 * s), spd_num, fonts.get(_sc(46, s)), fill=COL_WHITE, stroke_width=0)
+        _draw_text(d, (x0 + 54.0 * s, 108.0 * s), spd_unit, fonts.get(_sc(14, s)), fill=accent, stroke_width=0)
+        d_tot = snap["total_g"]
+        d_lat = snap["lat_g"]
+        _draw_text(d, (x0 + 54.0 * s, 152.0 * s), f"{d_tot:.2f} G", fonts.get(_sc(18, s)), fill=COL_RED, stroke_width=0)
+        _draw_text(d, (x0 + 54.0 * s, 174.0 * s), f"L {d_lat:+.2f}", fonts.get(_sc(12, s)), fill=COL_MUTED, stroke_width=0)
 
         _draw_steering_wheel(d, x0 + 158.0 * s, 66.0 * s, 32.0 * s, snap["steer_deg"], ui_scale=s, rim_color=accent, rim_width_720=5.0)
-        _draw_text(d, (x0 + 158.0 * s, 114.0 * s), f"{snap['steer_deg']:+.0f}°", fonts.get(_sc(12, s), bold=True), fill=COL_MUTED, stroke_width=0)
+        _draw_text(d, (x0 + 158.0 * s, 114.0 * s), f"{snap['steer_deg']:+.0f}°", fonts.get(_sc(12, s)), fill=COL_MUTED, stroke_width=0)
 
         _draw_pedals_block(d, x0 + 210.0 * s, 26.0 * s, 118.0 * s, snap, fonts, ui_scale=s, compact=True, bar_color=(*accent, 235))
         _draw_g_circle(d, x0 + 362.0 * s, 134.0 * s, 34.0 * s, snap, trail, ui_scale=s, dot_color=accent, show_backdrop=True)
@@ -1824,7 +1723,7 @@ def _draw_compare_bottom_deck(
         cmin = snap.get("clearance_min_m")
         if cmin is not None:
             rcol = COL_RED if cmin < 0.30 else (COL_YELLOW if cmin < 0.65 else COL_MUTED)
-            _draw_text(d, (x0 + 210.0 * s, 148.0 * s), f"ROOM {_fmt_room(cmin, units)}", fonts.get(_sc(12, s), bold=True), fill=rcol, anchor="lm", stroke_width=0)
+            _draw_text(d, (x0 + 210.0 * s, 148.0 * s), f"ROOM {_fmt_room(cmin, units)}", fonts.get(_sc(12, s)), fill=rcol, anchor="lm", stroke_width=0)
 
     _draw_side_cluster(8.0 * s, snap_a, trail_a, COL_CYAN_BRIGHT, "A")
     _draw_side_cluster(sep_r + 8.0 * s, snap_b, trail_b, COL_AMBER, "B")
@@ -1837,7 +1736,7 @@ def _draw_compare_bottom_deck(
     else:
         dt_txt = "Δt --"
         dt_col = COL_MUTED
-    _draw_text(d, (sep_l + 18.0 * s, 24.0 * s), dt_txt, fonts.get(_sc(22, s), bold=True), fill=dt_col, anchor="lm", stroke_width=0)
+    _draw_text(d, (sep_l + 18.0 * s, 24.0 * s), dt_txt, fonts.get(_sc(22, s)), fill=dt_col, anchor="lm", stroke_width=0)
 
     if compare_sync == "ghost":
         if abs(gap_m) < 0.35:
@@ -1848,14 +1747,14 @@ def _draw_compare_bottom_deck(
             gap_txt, gap_col = f"B +{_fmt_dist_short(abs(gap_m), units)}", COL_AMBER
     else:
         gap_txt, gap_col = _fmt_dist_short(snap_a["s_m"], units), COL_WHITE
-    _draw_text(d, (cx + 12.0 * s, 24.0 * s), gap_txt, fonts.get(_sc(16, s), bold=True), fill=gap_col, anchor="mm", stroke_width=0)
+    _draw_text(d, (cx + 12.0 * s, 24.0 * s), gap_txt, fonts.get(_sc(16, s)), fill=gap_col, anchor="mm", stroke_width=0)
 
     dv_mps = snap_a["speed_mps"] - snap_b["speed_mps"]
     dv_val = dv_mps * (MPS_TO_KMH if units == "metric" else MPS_TO_MPH)
     dv_unit = "KM/H" if units == "metric" else "MPH"
     dv_col = COL_GREEN if dv_val >= 0 else COL_RED
-    _draw_text(d, (sep_r - 16.0 * s, 19.0 * s), f"{dv_val:+.1f} {dv_unit}", fonts.get(_sc(14, s), bold=True), fill=dv_col, anchor="rm", stroke_width=0)
-    _draw_text(d, (sep_r - 16.0 * s, 37.0 * s), f"T {max(0.0, t_rel):05.2f}s", fonts.get(_sc(12, s), bold=True), fill=COL_MUTED, anchor="rm", stroke_width=0)
+    _draw_text(d, (sep_r - 16.0 * s, 19.0 * s), f"{dv_val:+.1f} {dv_unit}", fonts.get(_sc(14, s)), fill=dv_col, anchor="rm", stroke_width=0)
+    _draw_text(d, (sep_r - 16.0 * s, 37.0 * s), f"T {max(0.0, t_rel):05.2f}s", fonts.get(_sc(12, s)), fill=COL_MUTED, anchor="rm", stroke_width=0)
 
     if mini_map is not None and mini_map.valid:
         mp = mini_map.render_frame(snap_a, snap_b=snap_b, sync_gate_m=sync_gate_m if sync_gate_m > 0.5 else None)
@@ -1865,7 +1764,7 @@ def _draw_compare_bottom_deck(
         my = avail_top + max(0, (avail_h - mp.height) // 2)
         img.alpha_composite(mp, (mx, my))
     else:
-        _draw_text(d, (cx, h * 0.6), f"Course Dist: {_fmt_dist_short(snap_a['s_m'], units)}", fonts.get(_sc(16, s), bold=True), fill=COL_MUTED, stroke_width=0)
+        _draw_text(d, (cx, h * 0.6), f"Course Dist: {_fmt_dist_short(snap_a['s_m'], units)}", fonts.get(_sc(16, s)), fill=COL_MUTED, stroke_width=0)
 
     return np.asarray(img.convert("RGB"), dtype=np.uint8)
 
@@ -1929,9 +1828,6 @@ def render_run_video(
     include_maps: bool = True,
     quality: str = "master",
     fps: int | None = None,
-    lead_s: float = 1.5,
-    tail_s: float = 2.0,
-    output_path: Path | str | None = None,
     progress_cb: Callable[[str, float, str], None] | None = None,
 ) -> dict[str, Any]:
     """Composite and encode a universally playable H.264 MP4 race video for any processed event.
@@ -1939,12 +1835,10 @@ def render_run_video(
     Args:
         quality: "master" (default, 2.9K native HW4 2896x1628 @ 36fps CRF 15),
                  "high_1080p" (1920x1080 @ 36fps CRF 17), or "fast_720p" (1280x720 @ 30fps CRF 20).
-                 Aliases ("2.9k"/"native", "1080p", "720p") are also accepted.
         fps: Optional override. The default is 36 fps, or 30 fps for fast_720p.
 
     Returns:
-        dict with keys: output_path, relpath, filename, size_bytes, duration_s,
-        width, height, fps, layout, units, quality.
+        dict with keys: filename, size_bytes, duration_s, width, height, fps.
     """
     t_wall_start = time.perf_counter()
 
@@ -1992,13 +1886,12 @@ def render_run_video(
             raise FileNotFoundError(f"Run payload not found: {p}")
         return p
 
-    if run_id == "_optimal":
-        raise ValueError("Cannot export video for virtual Theoretical Optimal lap; select a recorded run.")
+    if "_optimal" in (run_id, compare_run_id):
+        raise ValueError("Cannot export video for virtual Theoretical Optimal lap; select recorded runs.")
 
     emit("init", 2.0, f"Loading telemetry, cones & camera sync for {run_id} ({norm_quality})…")
     bundle = json.loads(bundle_path.read_text(encoding="utf-8-sig"))
-    g_filt_win = float((bundle.get("event_grip_envelope") or {}).get("g_filter_window_s") or 0.0)
-    run_a = _RunTrack(json.loads(_safe_run_path(run_id).read_text(encoding="utf-8-sig")), prefiltered_g_window_s=g_filt_win)
+    run_a = _RunTrack(json.loads(_safe_run_path(run_id).read_text(encoding="utf-8-sig")))
     if not run_a.clips:
         raise ValueError(f"Run {run_id!r} has no associated video clips.")
 
@@ -2020,9 +1913,7 @@ def render_run_video(
     if layout == "compare_ab":
         if not compare_run_id:
             raise ValueError("compare_run_id is required for 'compare_ab' layout.")
-        if compare_run_id == "_optimal":
-            raise ValueError("Split-screen compare video requires a real recorded Run B (not Theoretical Optimal).")
-        run_b = _RunTrack(json.loads(_safe_run_path(compare_run_id).read_text(encoding="utf-8-sig")), prefiltered_g_window_s=g_filt_win)
+        run_b = _RunTrack(json.loads(_safe_run_path(compare_run_id).read_text(encoding="utf-8-sig")))
         if not run_b.clips:
             raise ValueError(f"Compare run {compare_run_id!r} has no associated video clips.")
         ref_tag = f"vs {run_b.label}"
@@ -2036,7 +1927,7 @@ def render_run_video(
         else:
             ref_tag = "Δ REF"
         if ref_id and ref_id != run_id:
-            run_b = _RunTrack(json.loads(_safe_run_path(ref_id).read_text(encoding="utf-8-sig")), prefiltered_g_window_s=g_filt_win)
+            run_b = _RunTrack(json.loads(_safe_run_path(ref_id).read_text(encoding="utf-8-sig")))
             if ref_tag == "Δ REF":
                 ref_tag = f"Δ {run_b.label}"
 
@@ -2060,7 +1951,7 @@ def render_run_video(
     if last_file_dur is not None:
         clip_max_t = float(last_c["start_run_t"]) + max(0.0, last_file_dur - float(last_c["clip_pts_start"]))
     else:
-        clip_max_t = float(last_c["end_run_t"]) + max(0.0, float(tail_s))
+        clip_max_t = float(last_c["end_run_t"]) + 2.0
 
     if seg_obj is not None:
         t_s0 = run_a.time_at_dist(float(seg_obj["start_m"]))
@@ -2071,8 +1962,8 @@ def render_run_video(
         t_win_start = max(clip_min_t, t_s0 - seg_pad)
         t_win_end = min(clip_max_t, t_s1 + seg_pad)
     else:
-        t_win_start = max(clip_min_t, run_a.t_lap_start - max(0.0, float(lead_s)))
-        t_win_end = min(clip_max_t, run_a.t_lap_end + max(0.0, float(tail_s)))
+        t_win_start = max(clip_min_t, run_a.t_lap_start - 1.5)
+        t_win_end = min(clip_max_t, run_a.t_lap_end + 2.0)
 
     if t_win_end <= t_win_start + 0.1:
         raise ValueError(f"Computed video duration is empty ({t_win_start:.2f}s .. {t_win_end:.2f}s).")
@@ -2137,19 +2028,15 @@ def render_run_video(
             sync_label = f"S{idx} ({sync_label})" if idx > 1 else "at the start"
 
     # --- 4. Determine destination path & build camera panel streams ---
-    if output_path is not None:
-        out_path = Path(output_path).resolve()
+    exports_dir = raceapp_dir / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    # The time gives each render its own file. Windows cannot replace a film while somebody watches it.
+    seg_part = (f"_{_slug_part(segment_id)}" if segment_id else "") + f"_{H}p{fps_int}_{datetime.now():%Y%m%d-%H%M%S}"
+    if layout == "compare_ab" and run_b is not None:
+        fname = f"{_slug_part(run_id)}_vs_{_slug_part(run_b.run_id)}_{compare_sync}_{units}{seg_part}.mp4"
     else:
-        exports_dir = raceapp_dir / "exports"
-        exports_dir.mkdir(parents=True, exist_ok=True)
-        # The time gives each render its own file. Windows cannot replace a film while somebody watches it.
-        seg_part = (f"_{_slug_part(segment_id)}" if segment_id else "") + f"_{H}p{fps_int}_{datetime.now():%Y%m%d-%H%M%S}"
-        if layout == "compare_ab" and run_b is not None:
-            fname = f"{_slug_part(run_id)}_vs_{_slug_part(run_b.run_id)}_{compare_sync}_{units}{seg_part}.mp4"
-        else:
-            fname = f"{_slug_part(run_id)}_{layout}_{units}{seg_part}.mp4"
-        out_path = (exports_dir / fname).resolve()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+        fname = f"{_slug_part(run_id)}_{layout}_{units}{seg_part}.mp4"
+    out_path = (exports_dir / fname).resolve()
 
     fonts = _FontBook()
     readers: list[_CameraClipReader] = []
@@ -2259,7 +2146,7 @@ def render_run_video(
                 outline=(230, 245, 250, 95),
                 width=max(1, int(round(ui_scale * 0.85))),
             )
-            _draw_text(rd, (rb_w * 0.5, rb_h * 0.5), "REAR · RECTIFIED", fonts.get(_sc(11, ui_scale), bold=True), fill=(214, 232, 244), stroke_width=0)
+            _draw_text(rd, (rb_w * 0.5, rb_h * 0.5), "REAR · RECTIFIED", fonts.get(_sc(11, ui_scale)), fill=(214, 232, 244), stroke_width=0)
     elif layout == "compare_ab":
         assert run_b is not None
         compare_header_rgb = _draw_compare_header_static(
@@ -2288,7 +2175,7 @@ def render_run_video(
             outline=(8, 17, 26, 200),
             width=max(1, int(round(ui_scale * 0.85))),
         )
-        _draw_text(bd, (bf_w * 0.5, bf_h * 0.5), "B FINISHED", fonts.get(_sc(13, ui_scale), bold=True), fill=(9, 14, 22), stroke_width=0)
+        _draw_text(bd, (bf_w * 0.5, bf_h * 0.5), "B FINISHED", fonts.get(_sc(13, ui_scale)), fill=(9, 14, 22), stroke_width=0)
 
     canvas = np.zeros((H, W, 3), dtype=np.uint8)
     if compare_header_rgb is not None:
@@ -2413,20 +2300,14 @@ def render_run_video(
 
         emit("finalize", 96.0, "Finalizing H.264 MP4 faststart container…")
 
-    library = None
-    if output_path is None:
-        from .library import write_library
-        try:
-            library = write_library(ev_dir)
-        except Exception as exc:
-            emit("library", 99.5, f"Movie saved. Could not refresh the film library. {exc}")
+    from .library import write_library
+    try:
+        write_library(ev_dir)
+    except Exception as exc:
+        emit("library", 99.5, f"Movie saved. Could not refresh the film library. {exc}")
 
     size_bytes = int(out_path.stat().st_size)
     duration_s = round(total_frames / float(fps_int), 3)
-    try:
-        relpath = out_path.relative_to(ev_dir).as_posix()
-    except ValueError:
-        relpath = out_path.name
 
     elapsed_wall = time.perf_counter() - t_wall_start
     emit(
@@ -2435,18 +2316,12 @@ def render_run_video(
         f"Exported {out_path.name} ({W}×{H} {fps_int}fps, {size_bytes / (1024 * 1024):.1f} MB) in {elapsed_wall:.1f}s",
     )
     return {
-        "output_path": str(out_path),
-        "library_path": str(library) if library else None,
-        "relpath": relpath,
         "filename": out_path.name,
         "size_bytes": size_bytes,
         "duration_s": duration_s,
         "width": W,
         "height": H,
         "fps": fps_int,
-        "layout": layout,
-        "units": units,
-        "quality": norm_quality,
     }
 
 

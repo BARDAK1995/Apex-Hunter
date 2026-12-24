@@ -55,8 +55,8 @@ def _vote(tr, rid, clip, mount, idx, pts, mark):
               y_b_m=yb, ray_rad=ray, sigma_x_m=radial, sigma_y_m=transverse, weight=1.)
     s, c = math.sin(heading), math.cos(heading)
     return dict(run_id=rid, camera="back", x=float(tr["east_m"][idx] + s*xb + c*yb),
-                y=float(tr["north_m"][idx] + c*xb - s*yb), heading_rad=heading, y_b_med=yb,
-                t_first=t, t_last=t, n=1, min_range_m=d, drift_m=radial,
+                y=float(tr["north_m"][idx] + c*xb - s*yb), heading_rad=heading,
+                n=1, min_range_m=d, drift_m=radial,
                 has_pointer=bool(pointer), pointer_dir_rad=direction, is_gate_pair=False,
                 obs_points=[ob], weight=1/(radial*transverse), evidence=evidence)
 
@@ -67,11 +67,11 @@ def reviewed_bases(event, runs, trajectories, lens):
     if not path.is_file():
         return
     doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    if "mount" not in lens or lens.get("projection") != "equidistant" or lens["focal_length_px"] <= 0:
+        raise ValueError("Marked rear bases need an equidistant rear lens with its mount in configs/rear-lens.json.")
     mount = dict(lens["mount"])
     mount["focal_px"] = lens["focal_length_px"] * mount["image_size_px"][0] / lens["image_size_px"][0]
     mount["k"] = 0.
-    if lens.get("projection") != "equidistant" or mount["focal_px"] <= 0:
-        raise ValueError("Reviewed rear bases require a calibrated equidistant rear lens.")
     sources = {c["stamp"]: (r["run_id"], c) for r in runs for c in r["clips"]}
     votes = defaultdict(list)
     front = {}

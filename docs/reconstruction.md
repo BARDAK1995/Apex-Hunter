@@ -55,7 +55,7 @@ The next table comes from a full build of the three events with this version.
 | CrazyTaxiway | 11 | 105 | 0.109 m over 802 views | 0.86 m, 0.09 m | 21 / 22 |
 
 - **Side error on held-out views** is the median sideways distance between a side camera observation and its mapped cone, for observations that the fit did not see. All observations of one cone in one run form a group. About a fifth of the groups is held out before the fit.
-- **Scatter** is the median distance between the position of a cone as one run sees it and its mapped position, before and after the fit.
+- **Scatter** shows how far the runs disagree about the position of a cone. For each cone that two or more runs saw, it is the median distance between the position from one run and the median position from all these runs. The table gives the median over these cones, before and after the fit.
 - **Measured gates** counts the gate crossings that both side cameras measured. The timing heads of all three events were marked by hand.
 
 Some cones were marked by hand too, 130 in BacktoSchool and 12 in Salem TestnTune. An event without such marks has only the cones that the app finds by itself.

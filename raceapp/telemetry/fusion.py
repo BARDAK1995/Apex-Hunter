@@ -79,7 +79,6 @@ def _estimate_imu_calibration(stream: ChainedStream, fallback_ax_bias: float = 0
         if float(np.std(v_dh[clean])) > 1.5 and float(np.std(ax_zero[clean])) > 1.5:
             best_lag = 3
             best_corr = -1.0
-            len(ax_zero)
             for lag in range(0, 6):
                 # positive lag means ax is delayed by `lag` frames relative to v*dh/dt
                 if lag == 0:
@@ -183,8 +182,6 @@ def fuse_stream(
             vert_g=vert_g,
             dist_m=dist,
             qa={
-                "raw_jumps_fixed": 0,
-                "max_raw_jump_m": 0.0,
                 "roll_alpha": 0.95,
                 "ax_bias": round(ax_bias, 4),
                 "ay_bias": round(ay_bias, 4),
@@ -207,7 +204,7 @@ def fuse_stream(
     else:
         ax_corr = ax_zero
 
-    # Raw GPS jump diagnostics
+    # Difference between each raw GPS step and the step from speed and heading
     h_rad_raw = np.deg2rad(h_deg)
     dh_deg_raw = (np.diff(h_deg) + 180.0) % 360.0 - 180.0
     dh_rad_raw = np.deg2rad(dh_deg_raw)
@@ -218,9 +215,6 @@ def fuse_stream(
         dn_raw - dt * 0.5 * (v[:-1] * np.cos(h_rad_raw[:-1]) + v[1:] * np.cos(h_rad_raw[1:])),
     )
     is_gap = (dt >= GAP_STEP_S) | (stream.is_gap_after[:-1] != 0)
-    cont_res = res_pos[~is_gap]
-    raw_jumps_fixed = int((cont_res > 1.0).sum()) if len(cont_res) else 0
-    max_raw_jump_m = float(cont_res.max()) if len(cont_res) else 0.0
 
     # Kinematic yaw rate: blend bicycle steering model (low speed) + roll-corrected IMU (high speed)
     vm = 0.5 * (v[:-1] + v[1:])
@@ -333,8 +327,6 @@ def fuse_stream(
         vert_g=vert_g,
         dist_m=dist_m,
         qa={
-            "raw_jumps_fixed": raw_jumps_fixed,
-            "max_raw_jump_m": round(max_raw_jump_m, 3),
             "roll_alpha": round(alpha, 4),
             "ax_bias": round(ax_bias, 4),
             "ay_bias": round(ay_bias, 4),

@@ -84,7 +84,6 @@ class JobFeed(unittest.TestCase):
         self.assertEqual((last["type"], last["error"], last["progress"]), ("error", "No clips found.", 10.0))
         (saved,) = self.jobs.list_jobs()
         self.assertEqual((saved["status"], saved["error"]), ("error", "No clips found."))
-        self.assertIsNotNone(saved["finished_at"])
 
     def test_history_drops_old_finished_jobs_and_never_a_running_one(self):
         release = threading.Event()

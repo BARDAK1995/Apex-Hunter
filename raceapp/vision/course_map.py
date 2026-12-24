@@ -150,7 +150,6 @@ def track_run_front_cones(
             return (-margin_ok, ideal)
 
         best_o = min(tr, key=_ev_rank)
-        med_y_b = float(np.median([o["y_b"] for o in tr]))
         med_heading = _circular_mean([o["heading_rad"] for o in tr])
 
         obs_points = []
@@ -178,13 +177,10 @@ def track_run_front_cones(
                 "camera": "front",
                 "x": float(center_w[0]),
                 "y": float(center_w[1]),
-                "t_first": float(tr[0]["t_s"]),
-                "t_last": float(tr[-1]["t_s"]),
                 "n": len(tr),
                 "min_range_m": float(min_range),
                 "drift_m": float(drift_m),
                 "heading_rad": float(med_heading),
-                "y_b_med": float(med_y_b),
                 "has_pointer": bool(has_pointer),
                 "pointer_dir_rad": pointer_dir_rad,
                 "is_gate_pair": bool(near_pair_frac >= 0.35),
@@ -344,11 +340,9 @@ def fuse_and_map_course(
             spread_m = float(np.median(dists_c)) if len(pts) >= 2 else float(votes[0]["drift_m"])
             if "registered_xy" in votes[0]:
                 cx,cy = map(float,votes[0]["registered_xy"])
-            spread_p90 = float(np.percentile(dists_c, 90)) if len(pts) >= 2 else float(votes[0]["drift_m"])
             approaches = _approaches(cx, cy, votes, ref_s, ref_e, ref_n, ref_h)
             primary = approaches[0]
             s_m, d_m = primary["s_m"],primary["d_m"]
-            h_obs = primary["heading_rad"]
             ref_idx = int(np.argmin(abs(ref_s-s_m)))
             if min(abs(p["d_m"]) for p in approaches)>18.:
                 continue
@@ -378,7 +372,6 @@ def fuse_and_map_course(
             conf = float(np.clip(0.25 + 0.55 * min(1.0, support_frac) + 0.20 * min(1.0, sightings_count / 12.0), 0.1, 1.0) * spread_factor)
 
             best_vote = max(votes, key=lambda v: (bool(v["evidence"].get("label")), v["camera"] == "front", v["weight"]))
-            med_yb = float(np.median([v["y_b_med"] for v in votes]))
             prelim.append(
                 {
                     "x": cx,
@@ -386,8 +379,6 @@ def fuse_and_map_course(
                     "s_m": s_m,
                     "d_m": d_m,
                     "ref_idx": ref_idx,
-                    "obs_heading_rad": h_obs,
-                    "view_side": -1.0 if med_yb < 0.0 else 1.0,
                     "type": ctype,
                     "role": "course",
                     "pointer_dir_rad": None if pointer_dir is None else round(float(pointer_dir), 4),
@@ -396,9 +387,7 @@ def fuse_and_map_course(
                     "approaches": approaches,
                     "sightings_count": sightings_count,
                     "spread_m": round(spread_m, 3),
-                    "spread_p90_m": round(spread_p90, 3),
                     "evidence": best_vote["evidence"],
-                    "votes_count": len(votes),
                     "_votes": votes,
                     **{k:votes[0][k] for k in ("row","ordinal") if k in votes[0]},
                 }
@@ -810,7 +799,7 @@ def recompute_cone_map_from_poses(
     cone_observations: dict[str, Any] | None,
     course_ref: dict[str, Any],
     trajectories: dict[str, dict[str, np.ndarray]],
-    refined_cones: dict[str, Any] | list[dict[str, Any]] | None = None,
+    refined_cones: dict[str, dict[str, float]],
 ) -> dict[str, Any]:
     """Recompute cone_map coordinates, post-SLAM spread, roles, gates, and corridor from updated poses.
 
@@ -822,22 +811,11 @@ def recompute_cone_map_from_poses(
     ref_h = np.asarray(course_ref["heading_rad"], dtype=float)
     origin = course_ref.get("origin") or cone_map.get("origin") or {"lat": 0.0, "lon": 0.0}
 
-    # Normalize refined_cones input (supports None, dict[id -> (x,y)|dict], or list[dict])
-    refined_lookup: dict[str, tuple[float, float]] = {}
-    if isinstance(refined_cones, dict):
-        for cid, val in refined_cones.items():
-            if isinstance(val, dict) and "x" in val and "y" in val:
-                refined_lookup[str(cid)] = (float(val["x"]), float(val["y"]))
-            elif isinstance(val, (list, tuple)) and len(val) >= 2:
-                refined_lookup[str(cid)] = (float(val[0]), float(val[1]))
-    elif isinstance(refined_cones, list):
-        for item in refined_cones:
-            if isinstance(item, dict) and "id" in item and "x" in item and "y" in item:
-                refined_lookup[str(item["id"])] = (float(item["x"]), float(item["y"]))
+    refined_lookup = {cid: (float(val["x"]), float(val["y"])) for cid, val in refined_cones.items()}
 
-    # Project all raw body-frame observations onto the new trajectories to get exact post-SLAM scatter & view metadata
-    obs_by_cone: dict[str, dict[str, list[tuple[float, float, float, float, float]]]] = {}
-    # cid -> rid -> list of (px, py, weight, heading_rad, y_b_m)
+    # Project all raw body-frame observations onto the new trajectories to get exact post-SLAM scatter and headings
+    obs_by_cone: dict[str, dict[str, list[tuple[float, float, float, float]]]] = {}
+    # cid -> rid -> list of (px, py, weight, heading_rad)
     if cone_observations and isinstance(cone_observations.get("runs"), dict):
         for rid, obs_list in cone_observations["runs"].items():
             tr = trajectories.get(rid)
@@ -858,7 +836,7 @@ def recompute_cone_map_from_poses(
                 sx = max(0.08, float(ob.get("sigma_x_m", 0.4)))
                 sy = max(0.08, float(ob.get("sigma_y_m", 0.25)))
                 wt = float(ob.get("weight", 1.0)) / (sx * sy)
-                obs_by_cone.setdefault(str(ob["cone_id"]), {}).setdefault(rid, []).append((px, py, wt, ch, yb))
+                obs_by_cone.setdefault(str(ob["cone_id"]), {}).setdefault(rid, []).append((px, py, wt, ch))
 
     updated_cones: list[dict[str, Any]] = []
     for old_c in cone_map.get("cones", []):
@@ -869,35 +847,20 @@ def recompute_cone_map_from_poses(
         # Determine world (cx, cy)
         if cid in refined_lookup:
             cx, cy = refined_lookup[cid]
-        elif by_run:
-            # Cauchy-weighted geometric median across per-run medians on the updated trajectories
-            run_pts = []
-            run_wts = []
-            for pts_list in by_run.values():
-                arr = np.array([[p[0], p[1]] for p in pts_list], dtype=float)
-                wts = np.array([p[2] for p in pts_list], dtype=float)
-                run_pts.append(_weighted_median_2d(arr, wts))
-                run_wts.append(float(np.sum(wts)))
-            center = _weighted_median_2d(np.asarray(run_pts), np.asarray(run_wts))
-            cx, cy = float(center[0]), float(center[1])
         else:
             cx, cy = float(old_c["x"]), float(old_c["y"])
 
-        # Compute true post-SLAM multi-run scatter & observation heading/side
+        # Compute true post-SLAM multi-run scatter and observation heading
         obs_h = None
-        view_side = -1.0 if float(old_c.get("d_m", 0.0)) < 0.0 else 1.0
         if by_run:
             per_run_centers = []
             all_h = []
-            all_yb = []
             for pts_list in by_run.values():
                 arr = np.array([[p[0], p[1]] for p in pts_list], dtype=float)
                 wts = np.array([p[2] for p in pts_list], dtype=float)
                 per_run_centers.append(_weighted_median_2d(arr, wts))
                 all_h.extend(p[3] for p in pts_list)
-                all_yb.extend(p[4] for p in pts_list)
             obs_h = _circular_mean(all_h)
-            view_side = -1.0 if float(np.median(all_yb)) < 0.0 else 1.0
             if len(per_run_centers) >= 2:
                 pts_r = np.asarray(per_run_centers, dtype=float)
                 dists = np.linalg.norm(pts_r - np.array([cx, cy]), axis=1)
@@ -906,20 +869,16 @@ def recompute_cone_map_from_poses(
         approaches = []
         for p in c.get("approaches") or [dict(heading_rad=obs_h,s_m=c["s_m"],support_runs=c["support_runs"])]:
             h = p.get("heading_rad")
-            s,d,idx = _project_point_to_course(cx,cy,h,ref_s,ref_e,ref_n,ref_h,p["s_m"])
+            s,d,_ = _project_point_to_course(cx,cy,h,ref_s,ref_e,ref_n,ref_h,p["s_m"])
             approaches.append(dict(p,s_m=round(s,2),d_m=round(d,3)))
         c["approaches"] = approaches
         s_m,d_m = approaches[0]["s_m"],approaches[0]["d_m"]
-        obs_h = approaches[0]["heading_rad"]
         ref_idx = int(np.argmin(abs(ref_s-s_m)))
         c["x"] = cx
         c["y"] = cy
         c["s_m"] = s_m
         c["d_m"] = d_m
         c["ref_idx"] = ref_idx
-        if obs_h is not None:
-            c["obs_heading_rad"] = obs_h
-        c["view_side"] = view_side
         updated_cones.append(c)
 
     detected_gates, corridor = _classify_and_build_corridor(updated_cones, course_ref, trajectories)

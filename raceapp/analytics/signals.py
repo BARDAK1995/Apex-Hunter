@@ -253,31 +253,6 @@ def sustained_scalar_peak(
     return best
 
 
-def classify_brake_states(
-    pedal_pct: np.ndarray,
-    brake_flag: np.ndarray,
-    lon_g_smooth: np.ndarray,
-    lat_g_smooth: np.ndarray,
-) -> list[str]:
-    """Classify each sample into motorsport EV pedal/braking states."""
-    states: list[str] = []
-    for p, b, lg, lat in zip(pedal_pct, brake_flag, lon_g_smooth, lat_g_smooth):
-        mech = b >= 0.5
-        if (mech or lg < -0.18) and abs(lat) > 0.30:
-            states.append("trail_brake")
-        elif mech:
-            states.append("mech_brake")
-        elif p < 5.0 and lg < -0.12:
-            states.append("lift_regen")
-        elif p >= 90.0:
-            states.append("full_throttle")
-        elif p < 5.0 and not mech:
-            states.append("coast")
-        else:
-            states.append("part_throttle")
-    return states
-
-
 def prepare_run_signals(traj: dict[str, np.ndarray], run_meta: dict[str, Any]) -> dict[str, Any]:
     """Condition a native ~36 Hz run trajectory and derive clean physics channels."""
     t_s = np.asarray(traj["t_s"], dtype=np.float64)
@@ -301,7 +276,6 @@ def prepare_run_signals(traj: dict[str, np.ndarray], run_meta: dict[str, Any]) -
     speed_mps = np.maximum(0.0, np.asarray(traj["speed_mps"], dtype=np.float64))
     lat_g_raw = np.asarray(traj["lat_g"], dtype=np.float64).copy()
     lon_g_raw = np.asarray(traj["lon_g"], dtype=np.float64).copy()
-    vert_g = np.asarray(traj.get("vert_g", np.zeros(n)), dtype=np.float64)
     pedal_pct = np.clip(np.asarray(traj["pedal_pct"], dtype=np.float64), 0.0, 100.0)
     brake_flag = (np.asarray(traj["brake_flag"], dtype=np.float64) >= 0.5).astype(np.uint8)
     steer_deg = np.asarray(traj["steer_deg"], dtype=np.float64)
@@ -342,27 +316,16 @@ def prepare_run_signals(traj: dict[str, np.ndarray], run_meta: dict[str, Any]) -
     steer_rate_deg_s = _derivative_by_block(t_s, steer_smooth, valid_step)
 
     combined_g = np.hypot(lat_g, lon_g)
-    combined_g_smooth = combined_g
 
-    # Geometric curvature kappa (1/m): prefer yaw_rate / v where moving cleanly, blend with lat_a / v^2
+    # Path curvature in 1/m from the yaw rate and the speed. It is zero below 2 m/s and limited to 0.22, because the car cannot turn tighter.
     kappa_yaw = np.where(speed_smooth > 2.0, yaw_rate_rad_s / np.maximum(speed_smooth, 2.0), 0.0)
-    kappa_imu = np.where(speed_smooth > 2.0, (lat_g_smooth * STANDARD_GRAVITY) / np.maximum(speed_smooth ** 2, 4.0), 0.0)
-    # Clamp unphysical low-speed spikes (Model 3 min turning radius ~5.8 m -> |kappa| <= 0.20)
     kappa = np.clip(kappa_yaw, -0.22, 0.22)
-    kappa_imu = np.clip(kappa_imu, -0.22, 0.22)
-    # Use kappa_yaw primarily; if yaw_rate is flat/zero while IMU shows turn, fallback smoothly
-    kappa_abs = np.abs(kappa)
-    radius_m = np.where(kappa_abs > 0.002, np.clip(1.0 / np.maximum(kappa_abs, 1e-4), 5.0, 500.0), np.nan)
 
     # Cumulative wheel-speed integrated distance (continuous even across short clip joins)
     step_dist = 0.5 * (speed_mps[:-1] + speed_mps[1:]) * np.maximum(0.0, dt)
     wheel_dist_m = np.r_[0.0, np.cumsum(step_dist)]
 
-    brake_states = classify_brake_states(pedal_pct, brake_flag, lon_g_smooth, lat_g_smooth)
-
     return {
-        "run_id": run_meta["run_id"],
-        "meta": run_meta,
         "t_s": t_s,
         "seq": seq,
         "clip_idx": clip_idx,
@@ -388,26 +351,19 @@ def prepare_run_signals(traj: dict[str, np.ndarray], run_meta: dict[str, Any]) -
         "lat_g": lat_g,
         "lon_g": lon_g,
         "lat_g_raw": lat_g_raw,
-        "lon_g_raw": lon_g_raw,
-        "vert_g": vert_g,
         "lat_g_smooth": lat_g_smooth,
         "lon_g_smooth": lon_g_smooth,
         "combined_g": combined_g,
-        "combined_g_smooth": combined_g_smooth,
         "pedal_pct": pedal_pct,
         "brake_flag": brake_flag,
         "steer_deg": steer_deg,
         "steer_smooth": steer_smooth,
         "steering_at_response": steering_at_response,
         "steer_rate_deg_s": steer_rate_deg_s,
-        "yaw_rate_rad_s": yaw_rate_rad_s,
         "kappa": kappa,
-        "kappa_imu": kappa_imu,
-        "radius_m": radius_m,
         "wheel_dist_m": wheel_dist_m,
         "valid_step": valid_step,
         "is_gap_after": is_gap_after,
-        "brake_states": brake_states,
         "understeer_deg": np.full(n, np.nan, dtype=np.float64),
     }
 
@@ -681,12 +637,10 @@ def project_run_to_course(
         "s_m": s_grid,
         "valid_mask": valid_mask,
         "covered_s_range": covered,
-        "t_start_proj": t0_ref,
         "t": t_at_s,
         "t_rel": t_at_s - t0_ref,
         "x": x_s,
         "y": y_s,
-        "heading_rad": h_s,
         "course_deg": (np.rad2deg(h_s)+sample_arr(sig["sideslip_deg"]))%360.,
         **{k:sample_arr(sig[k]) for k in ("roll_deg","pitch_deg","sideslip_deg","motion_support")},
         "heading_deg": np.where(valid_mask, np.rad2deg(h_s) % 360.0, np.nan),
@@ -705,7 +659,6 @@ def project_run_to_course(
         "radius_m": rad_s,
         "understeer_deg": us_s,
         "line_offset_m": offset_at_s,
-        "wheel_dist_m": wdist_s,
         "path_extra_m": path_extra_s,
         "is_gap": is_gap_at_s,
         "s_of_t": s_of_t,

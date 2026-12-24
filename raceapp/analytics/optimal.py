@@ -9,7 +9,7 @@ import numpy as np
 from .ranking import eligible_segment, eligible_source
 
 
-def _round_series(arr: np.ndarray, digits: int = 3) -> list[float | None]:
+def round_series(arr: np.ndarray, digits: int = 3) -> list[float | None]:
     out: list[float | None] = []
     for v in arr:
         fv = float(v)
@@ -241,7 +241,7 @@ def compute_theoretical_optimal(
     lat_o = stitched["lat_g"][valid_opt]
     lon_o = stitched["lon_g"][valid_opt]
     comb_o = np.hypot(lat_o, lon_o) if len(lat_o) else np.array([0.0])
-    # Reuse best run's envelope if available or compute directly
+    # The envelope of the stitched lap, computed as in compute_gg_stats.
     angles = np.arctan2(lon_o, lat_o) if len(lat_o) else np.array([])
     bins = np.linspace(-math.pi, math.pi, 37)
     env_xy = []
@@ -279,28 +279,28 @@ def compute_theoretical_optimal(
         },
         "distance_grid_m": [round(float(x), 2) for x in s_grid],
         "dist_series": {
-            "t": _round_series(stitched_t, 4),
-            "cum_delta_best_s": _round_series(cum_delta, 4),
-            "x": _round_series(stitched["x"], 3),
-            "y": _round_series(stitched["y"], 3),
-            "heading_deg": _round_series(stitched["heading_deg"], 2),
-            "speed_mps": _round_series(stitched["speed_mps"], 3),
-            "speed_mph": _round_series(stitched["speed_mph"], 2),
-            "lat_g": _round_series(stitched["lat_g"], 3),
-            "lon_g": _round_series(stitched["lon_g"], 3),
-            "combined_g": _round_series(stitched["combined_g"], 3),
-            "throttle_pct": _round_series(stitched["throttle_pct"], 1),
-            "brake": _round_series(stitched["brake"], 1),
+            "t": round_series(stitched_t, 4),
+            "cum_delta_best_s": round_series(cum_delta, 4),
+            "x": round_series(stitched["x"], 3),
+            "y": round_series(stitched["y"], 3),
+            "heading_deg": round_series(stitched["heading_deg"], 2),
+            "speed_mps": round_series(stitched["speed_mps"], 3),
+            "speed_mph": round_series(stitched["speed_mph"], 2),
+            "lat_g": round_series(stitched["lat_g"], 3),
+            "lon_g": round_series(stitched["lon_g"], 3),
+            "combined_g": round_series(stitched["combined_g"], 3),
+            "throttle_pct": round_series(stitched["throttle_pct"], 1),
+            "brake": round_series(stitched["brake"], 1),
             "brake_state": stitched_state,
-            "steer_deg": _round_series(stitched["steer_deg"], 1),
-            "curvature_1pm": _round_series(stitched["curvature_1pm"], 5),
-            "radius_m": _round_series(stitched["radius_m"], 1),
-            "understeer_deg": _round_series(stitched["understeer_deg"], 1),
-            "line_offset_m": _round_series(stitched["line_offset_m"], 3),
-            "path_extra_m": _round_series(stitched["path_extra_m"], 3),
-            "clearance_left_m": _round_series(stitched["clearance_left_m"], 3),
-            "clearance_right_m": _round_series(stitched["clearance_right_m"], 3),
-            "clearance_min_m": _round_series(stitched["clearance_min_m"], 3),
+            "steer_deg": round_series(stitched["steer_deg"], 1),
+            "curvature_1pm": round_series(stitched["curvature_1pm"], 5),
+            "radius_m": round_series(stitched["radius_m"], 1),
+            "understeer_deg": round_series(stitched["understeer_deg"], 1),
+            "line_offset_m": round_series(stitched["line_offset_m"], 3),
+            "path_extra_m": round_series(stitched["path_extra_m"], 3),
+            "clearance_left_m": round_series(stitched["clearance_left_m"], 3),
+            "clearance_right_m": round_series(stitched["clearance_right_m"], 3),
+            "clearance_min_m": round_series(stitched["clearance_min_m"], 3),
             "nearest_cone_id": stitched_cone,
             "nearest_part": stitched_part,
             "is_gap": stitched_gap,

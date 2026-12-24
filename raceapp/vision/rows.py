@@ -195,7 +195,6 @@ def _vote(mode, **attributes):
             y=peak.xy[1],
             station=peak.station,
             heading_rad=peak.heading,
-            y_b_med=y,
             weight=7.0,
             min_range_m=np.hypot(x, y),
             drift_m=np.linalg.norm(peak.xy - mode.xy),

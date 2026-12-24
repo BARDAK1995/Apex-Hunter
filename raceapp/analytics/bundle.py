@@ -23,7 +23,7 @@ from .metrics import (
     enrich_cross_run_comparisons,
     measure_run_braking_zones,
 )
-from .optimal import compute_theoretical_optimal
+from .optimal import compute_theoretical_optimal, round_series
 from .ranking import eligible_source, rank_runs
 from .review import event_review
 from .results import results_for
@@ -87,14 +87,6 @@ def _read_json_optional(path: Path) -> dict[str, Any] | None:
     if not isinstance(doc, dict):
         raise ValueError(f"Expected a JSON object in {path.name}.")
     return doc
-
-
-def _round_list(arr: np.ndarray, digits: int = 3) -> list[float | None]:
-    out: list[float | None] = []
-    for v in arr:
-        fv = float(v)
-        out.append(round(fv, digits) if math.isfinite(fv) else None)
-    return out
 
 
 def _extract_event_date(telemetry_index: dict[str, Any], manifest_runs: list[dict[str, Any]]) -> str:
@@ -259,7 +251,7 @@ def run_analytics_stage(
         rid = rm["run_id"]
         proj = project_run_to_course(sig, course_ref, covered_s_range=rm.get("covered_s_range"))
         clr_doc = _read_json_optional(out_dir / "clearances" / f"{rid}.json") if cone_map else None
-        clr = attach_clearance(proj, clr_doc, cone_map)
+        clr = attach_clearance(proj, clr_doc)
         projected_list.append(proj)
         clearance_list.append(clr)
         m_info = meta_merged[rid]
@@ -269,7 +261,7 @@ def run_analytics_stage(
 
     # 4. Automatic event-agnostic course segmentation + braking zones
     emit(55.0, "Auto-segmenting corners, slaloms, sweepers, hairpins & braking zones…")
-    segments, event_braking_zones, _ = segment_course(course_ref, projected_list, eligible_indices=eligible_for_consensus)
+    segments, event_braking_zones = segment_course(course_ref, projected_list, eligible_indices=eligible_for_consensus)
 
     # 5. Compute full per-segment, braking-zone & G-G metrics for every run
     emit(68.0, "Computing per-segment speeds, braking, sustained G, line offsets & G-G stats…")
@@ -447,61 +439,61 @@ def run_analytics_stage(
             },
             "distance_grid_m": s_grid_list,
             "dist_series": {
-                "t": _round_list(proj["t"], 4),
-                "t_rel": _round_list(proj["t_rel"], 4),
-                "cum_delta_best_s": _round_list(proj["cum_delta_best_s"], 4),
-                "x": _round_list(proj["x"], 3),
-                "y": _round_list(proj["y"], 3),
-                "heading_deg": _round_list(proj["heading_deg"], 3),
-                **{k:_round_list(proj[k],3) for k in ("course_deg","roll_deg","pitch_deg","sideslip_deg","motion_support")},
-                "speed_mps": _round_list(proj["speed_mps"], 3),
-                "speed_mph": _round_list(proj["speed_mph"], 2),
-                "lat_g": _round_list(proj["lat_g"], 3),
-                "lon_g": _round_list(proj["lon_g"], 3),
-                "combined_g": _round_list(proj["combined_g"], 3),
-                "throttle_pct": _round_list(proj["throttle_pct"], 1),
-                "brake": _round_list(proj["brake"], 1),
+                "t": round_series(proj["t"], 4),
+                "t_rel": round_series(proj["t_rel"], 4),
+                "cum_delta_best_s": round_series(proj["cum_delta_best_s"], 4),
+                "x": round_series(proj["x"], 3),
+                "y": round_series(proj["y"], 3),
+                "heading_deg": round_series(proj["heading_deg"], 3),
+                **{k:round_series(proj[k],3) for k in ("course_deg","roll_deg","pitch_deg","sideslip_deg","motion_support")},
+                "speed_mps": round_series(proj["speed_mps"], 3),
+                "speed_mph": round_series(proj["speed_mph"], 2),
+                "lat_g": round_series(proj["lat_g"], 3),
+                "lon_g": round_series(proj["lon_g"], 3),
+                "combined_g": round_series(proj["combined_g"], 3),
+                "throttle_pct": round_series(proj["throttle_pct"], 1),
+                "brake": round_series(proj["brake"], 1),
                 "brake_state": proj["brake_state"],
-                "steer_deg": _round_list(proj["steer_deg"], 1),
-                "curvature_1pm": _round_list(proj["curvature_1pm"], 5),
-                "radius_m": _round_list(proj["radius_m"], 1),
-                "understeer_deg": _round_list(proj["understeer_deg"], 1),
-                "line_offset_m": _round_list(proj["line_offset_m"], 3),
-                "path_extra_m": _round_list(proj["path_extra_m"], 3),
-                "clearance_left_m": _round_list(clr["clearance_left_m"], 3),
-                "clearance_right_m": _round_list(clr["clearance_right_m"], 3),
-                "clearance_min_m": _round_list(clr["clearance_min_m"], 3),
+                "steer_deg": round_series(proj["steer_deg"], 1),
+                "curvature_1pm": round_series(proj["curvature_1pm"], 5),
+                "radius_m": round_series(proj["radius_m"], 1),
+                "understeer_deg": round_series(proj["understeer_deg"], 1),
+                "line_offset_m": round_series(proj["line_offset_m"], 3),
+                "path_extra_m": round_series(proj["path_extra_m"], 3),
+                "clearance_left_m": round_series(clr["clearance_left_m"], 3),
+                "clearance_right_m": round_series(clr["clearance_right_m"], 3),
+                "clearance_min_m": round_series(clr["clearance_min_m"], 3),
                 "nearest_cone_id": clr["nearest_cone_id"],
                 "nearest_part": clr["nearest_part"],
                 "is_gap": [bool(g) for g in proj["is_gap"]],
             },
             "time_series": {
-                "t": _round_list(ts_t, 4),
-                "s_m": _round_list(proj["s_of_t"], 2),
-                "x": _round_list(sig["east_m"], 3),
-                "y": _round_list(sig["north_m"], 3),
-                "raw_x": _round_list(sig["raw_east_m"], 3),
-                "raw_y": _round_list(sig["raw_north_m"], 3),
+                "t": round_series(ts_t, 4),
+                "s_m": round_series(proj["s_of_t"], 2),
+                "x": round_series(sig["east_m"], 3),
+                "y": round_series(sig["north_m"], 3),
+                "raw_x": round_series(sig["raw_east_m"], 3),
+                "raw_y": round_series(sig["raw_north_m"], 3),
                 **(
                     {
-                        "gps_x": _round_list(sig["gps_east_m"], 3),
-                        "gps_y": _round_list(sig["gps_north_m"], 3),
+                        "gps_x": round_series(sig["gps_east_m"], 3),
+                        "gps_y": round_series(sig["gps_north_m"], 3),
                     }
                     if (sig.get("gps_east_m") is not None and sig.get("gps_north_m") is not None)
                     else {}
                 ),
-                "heading_deg": _round_list(sig["heading_deg"], 3),
-                **{k:_round_list(sig[k],3) for k in ("course_deg","roll_deg","pitch_deg","sideslip_deg","motion_support")},
-                "speed_mps": _round_list(sig["speed_mps"], 3),
-                "speed_mph": _round_list(sig["speed_mph"], 2),
-                "lat_g": _round_list(sig["lat_g"], 3),
-                "lon_g": _round_list(sig["lon_g"], 3),
-                "combined_g": _round_list(sig["combined_g"], 3),
-                "throttle_pct": _round_list(sig["pedal_pct"], 1),
+                "heading_deg": round_series(sig["heading_deg"], 3),
+                **{k:round_series(sig[k],3) for k in ("course_deg","roll_deg","pitch_deg","sideslip_deg","motion_support")},
+                "speed_mps": round_series(sig["speed_mps"], 3),
+                "speed_mph": round_series(sig["speed_mph"], 2),
+                "lat_g": round_series(sig["lat_g"], 3),
+                "lon_g": round_series(sig["lon_g"], 3),
+                "combined_g": round_series(sig["combined_g"], 3),
+                "throttle_pct": round_series(sig["pedal_pct"], 1),
                 "brake": [int(b) for b in sig["brake_flag"]],
-                "steer_deg": _round_list(sig["steer_deg"], 1),
+                "steer_deg": round_series(sig["steer_deg"], 1),
                 "clip_idx": [int(c) for c in sig["clip_idx"]],
-                "clip_pts_s": _round_list(sig["clip_pts_s"], 4),
+                "clip_pts_s": round_series(sig["clip_pts_s"], 4),
                 "seq": [int(q) for q in sig["seq"]],
                 "is_gap": [bool(g) for g in sig["is_gap_after"]],
             },

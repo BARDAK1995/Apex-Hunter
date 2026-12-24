@@ -2,7 +2,7 @@
 
 All estimates at the sensor rate, in radians. Yaw and sideslip are positive
 clockwise from above. Positive roll lowers the right side, positive pitch raises
-the nose. Only the artistic rig ever amplifies the measured suspension motion.
+the nose.
 """
 
 from __future__ import annotations

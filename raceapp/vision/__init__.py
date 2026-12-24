@@ -1,7 +1,6 @@
 """Automated Tesla Model 3 camera self-calibration, cone/course mapping, and car-body clearance."""
 from __future__ import annotations
 
-import inspect
 import json
 import math
 import os
@@ -54,23 +53,8 @@ __all__ = [
 
 
 def _emit(progress_cb: Callable[..., Any] | None, pct: float, message: str) -> None:
-    if progress_cb is None:
-        return
-    try:
-        params = list(inspect.signature(progress_cb).parameters.values())
-        positional = [
-            p for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        ]
-        has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
-        if not has_varargs and len(positional) == 2:
-            progress_cb(float(pct), message)
-        else:
-            progress_cb("vision", float(pct), message)
-    except Exception:
-        try:
-            progress_cb(float(pct), message)
-        except Exception:
-            pass
+    if progress_cb is not None:
+        progress_cb("vision", float(pct), message)
 
 
 def _write_json(path: Path, payload: Any) -> None:
@@ -306,7 +290,6 @@ def run_vision_stage(
                 return est
         return None
 
-    # Deduplicate identical clip/interval scans in case two runs share a clip slice (rare, safe)
     _emit(progress_cb, 0.12, f"Scanning {len(scan_tasks)} camera clip slices across {len(active_runs)} runs")
     cpu_cnt = os.cpu_count() or 8
     max_workers = min(12, max(2, cpu_cnt // 2))
@@ -596,12 +579,12 @@ def run_vision_stage(
 
 def recompute_cone_outputs_from_poses(
     event_dir: str | Path,
-    refined_cones: dict[str, Any] | list[dict[str, Any]] | None = None,
+    refined_cones: dict[str, dict[str, float]],
 ) -> dict[str, Any]:
     """Fast (<1s, zero video decode) post-Cone-SLAM recomputation of cone_map, corridor, and clearances.
 
-    Loads newly Cone-SLAM-locked trajectories/*.npz and course_reference.json, applies refined_cones
-    (or re-triangulates from cone_observations.json), runs gate/role classification
+    Loads newly Cone-SLAM-locked trajectories/*.npz and course_reference.json, applies refined_cones,
+    runs gate/role classification
     + corridor envelope + per-run OBB clearances & side-cam cross-check, and writes atomic outputs.
     """
     t0 = time.perf_counter()

@@ -17,10 +17,6 @@ from .signals import (
     sustained_scalar_peak,
 )
 
-# Model 3 physical footprint for fallback OBB clearance if clearances/<run_id>.json is absent
-MODEL3_HALF_LENGTH_M = 2.360
-MODEL3_HALF_WIDTH_M = 0.925
-CONE_BASE_RADIUS_M = 0.180
 NEAR_HIT_THRESHOLD_M = 0.30
 
 
@@ -81,127 +77,11 @@ def compute_event_grip_envelope(
     }
 
 
-def _fallback_obb_clearance(proj: dict[str, Any], cone_map: dict[str, Any]) -> dict[str, Any]:
-    """Compute Model 3 oriented-bounding-box clearance to cones when vision clearances are absent."""
-    s_m = proj["s_m"]
-    m = len(s_m)
-    c_left = np.full(m, np.nan, dtype=np.float64)
-    c_right = np.full(m, np.nan, dtype=np.float64)
-    c_min = np.full(m, np.nan, dtype=np.float64)
-    nearest_id: list[str | None] = [None] * m
-    nearest_part: list[str | None] = [None] * m
-    tightest: list[dict[str, Any]] = []
-
-    cones = cone_map.get("cones") or []
-    if not cones:
-        return {
-            "clearance_left_m": c_left,
-            "clearance_right_m": c_right,
-            "clearance_min_m": c_min,
-            "nearest_cone_id": nearest_id,
-            "nearest_part": nearest_part,
-            "side_cam_verified": [],
-            "tightest_passes": [],
-        }
-
-    cone_xy = np.array([[float(c["x"]), float(c["y"])] for c in cones], dtype=np.float64)
-    cone_ids = [str(c.get("id", f"cone_{i}")) for i, c in enumerate(cones)]
-    valid = proj["valid_mask"]
-    px = proj["x"]
-    py = proj["y"]
-    ph = proj["heading_rad"]
-
-    for j in np.flatnonzero(valid):
-        fx = math.sin(ph[j])
-        fy = math.cos(ph[j])
-        # Right vector = [cos(h), -sin(h)], Left vector = [-cos(h), sin(h)]
-        rx = fy
-        ry = -fx
-        dx = cone_xy[:, 0] - px[j]
-        dy = cone_xy[:, 1] - py[j]
-        # Longitudinal (+forward) and lateral (+right, -left) in car body frame
-        bx = dx * fx + dy * fy
-        by = dx * rx + dy * ry
-
-        # Only consider cones within 8 m longitudinally and 12 m laterally
-        near_mask = (np.abs(bx) <= 8.0) & (np.abs(by) <= 12.0)
-        if not np.any(near_mask):
-            continue
-        idxs = np.flatnonzero(near_mask)
-        best_l = math.inf
-        best_r = math.inf
-        best_any = math.inf
-        best_cid = None
-        best_part = None
-        for idx in idxs:
-            ex = max(0.0, abs(float(bx[idx])) - MODEL3_HALF_LENGTH_M)
-            ey = max(0.0, abs(float(by[idx])) - MODEL3_HALF_WIDTH_M)
-            dist = max(0.0, math.hypot(ex, ey) - CONE_BASE_RADIUS_M)
-            if by[idx] < 0.0:
-                if dist < best_l:
-                    best_l = dist
-            else:
-                if dist < best_r:
-                    best_r = dist
-            if dist < best_any:
-                best_any = dist
-                best_cid = cone_ids[idx]
-                fb = "F" if bx[idx] >= 0.0 else "R"
-                lr = "L" if by[idx] < 0.0 else "R"
-                best_part = fb + lr
-        if math.isfinite(best_l):
-            c_left[j] = best_l
-        if math.isfinite(best_r):
-            c_right[j] = best_r
-        if math.isfinite(best_any):
-            c_min[j] = best_any
-            nearest_id[j] = best_cid
-            nearest_part[j] = best_part
-
-    # Collect local tightest passes (< 1.2 m, separated by >= 8 m)
-    cand = np.flatnonzero(np.isfinite(c_min) & (c_min < 1.2))
-    if len(cand):
-        order = cand[np.argsort(c_min[cand])]
-        used_s: list[float] = []
-        for j in order:
-            sj = float(s_m[j])
-            if any(abs(sj - u) < 8.0 for u in used_s):
-                continue
-            used_s.append(sj)
-            cl = c_left[j]
-            cr = c_right[j]
-            side = "left" if (np.isfinite(cl) and (not np.isfinite(cr) or cl <= cr)) else "right"
-            cm = float(c_min[j])
-            tightest.append(
-                {
-                    "s_m": round(sj, 1),
-                    "clearance_m": round(cm, 3),
-                    "side": side,
-                    "cone_id": nearest_id[j],
-                    "nearest_part": nearest_part[j],
-                    "hit_risk": bool(cm < NEAR_HIT_THRESHOLD_M),
-                }
-            )
-            if len(tightest) >= 8:
-                break
-
-    return {
-        "clearance_left_m": c_left,
-        "clearance_right_m": c_right,
-        "clearance_min_m": c_min,
-        "nearest_cone_id": nearest_id,
-        "nearest_part": nearest_part,
-        "side_cam_verified": [],
-        "tightest_passes": tightest,
-    }
-
-
 def attach_clearance(
     proj: dict[str, Any],
     clearance_doc: dict[str, Any] | None,
-    cone_map: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """Align vision clearance onto the 1 m course grid, falling back to OBB if cone_map is present."""
+    """Align the clearances of the vision stage with the 1 m course grid. Without a cone map every value is missing."""
     s_m = proj["s_m"]
     m = len(s_m)
     if clearance_doc and clearance_doc.get("s_m"):
@@ -259,9 +139,6 @@ def attach_clearance(
             "side_cam_verified": clearance_doc.get("side_cam_verified") or [],
             "tightest_passes": clearance_doc.get("tightest_passes") or [],
         }
-
-    if cone_map and cone_map.get("cones"):
-        return _fallback_obb_clearance(proj, cone_map)
 
     return {
         "clearance_left_m": np.full(m, np.nan, dtype=np.float64),
@@ -493,7 +370,6 @@ def compute_segment_metrics(
     s_local = s_m[seg_s_slice][seg_valid_s]
     v_local = proj["speed_mph"][seg_s_slice][seg_valid_s]
     lat_local = proj["lat_g"][seg_s_slice][seg_valid_s]
-    proj["lon_g"][seg_s_slice][seg_valid_s]
     lon_sm_local = proj["lon_g_smooth"][seg_s_slice][seg_valid_s]
     lat_sm_local = proj["lat_g_smooth"][seg_s_slice][seg_valid_s]
     pedal_local = proj["throttle_pct"][seg_s_slice][seg_valid_s]
@@ -503,7 +379,7 @@ def compute_segment_metrics(
 
     if len(v_local):
         vmin_val = float(np.min(v_local))
-        # When minimum speed is a flat trough (within 0.6 mph of vmin), pick peak-|lat_g| or center of trough
+        # Several stations can lie within 0.6 mph of the lowest speed. The apex is then the one with the largest lateral load.
         near_min = np.flatnonzero(v_local <= vmin_val + 0.6)
         if len(near_min) > 1 and np.any(np.isfinite(lat_local[near_min])):
             best_sub = near_min[int(np.nanargmax(np.abs(lat_local[near_min])))]
@@ -550,7 +426,6 @@ def compute_segment_metrics(
     app_valid = valid_s[app_slice]
     s_app = s_m[app_slice][app_valid]
     lon_app = proj["lon_g_smooth"][app_slice][app_valid]
-    proj["lat_g_smooth"][app_slice][app_valid]
     ped_app = proj["throttle_pct"][app_slice][app_valid]
     brk_app = proj["brake"][app_slice][app_valid]
     t_app = proj["t"][app_slice][app_valid]
